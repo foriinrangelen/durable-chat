@@ -88,7 +88,7 @@ export async function prepareImage(file: File, maxSide = MAX_SIDE): Promise<Prep
 }
 
 /**
- * 사진을 서버(R2)에 올린다. 본문은 JSON이 아니라 사진 데이터 그대로이고, 형식은 Content-Type으로 알린다.
+ * 사진을 서버(사진 저장소)에 올린다. 본문은 JSON이 아니라 사진 데이터 그대로이고, 형식은 Content-Type으로 알린다.
  * 서버는 올린 사람을 기록해 두고, 다른 사람이 그 키로 메시지·로고를 만들지 못하게 막는다.
  * @returns 사진 키 (예: "img/<uuid>.webp"). 화면 주소는 "/" + 키
  * @throws 연결 실패나 서버 거절 시 사람이 읽을 문구로

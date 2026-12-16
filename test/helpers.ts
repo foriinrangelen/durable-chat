@@ -7,7 +7,7 @@
  * - 쿠키 흉내: 브라우저가 없으므로 응답의 Set-Cookie에서 세션 쿠키를 꺼내(cookieOf) 다음 요청의 Cookie 헤더로 넣는다.
  * - 웹소켓 흉내: Upgrade: websocket 요청을 보내 받은 res.webSocket을 accept()해서 쓴다 (connect).
  *
- * 저장소(Durable Object, R2)는 테스트 파일마다 새로 시작하지만, 같은 파일 안의 테스트끼리는 이어진다.
+ * 저장소(Durable Object, KV)는 테스트 파일마다 새로 시작하지만, 같은 파일 안의 테스트끼리는 이어진다.
  * 그래서 테스트마다 다른 아이디를 쓰고, "admin"처럼 여러 번 쓰는 계정은 account()로 만든다.
  */
 import { exports } from "cloudflare:workers";

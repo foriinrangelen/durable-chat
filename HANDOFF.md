@@ -19,7 +19,7 @@
 | 로컬 개발 | 완료. `npm run dev`로 http://localhost:8787 에서 동작 |
 | 자동 테스트 | 41개 통과 (`npm run check` = 타입 검사 + 테스트 + 배포 미리보기) |
 | GitHub | 공개 저장소 https://github.com/foriinrangelen/durable-chat (`main` 브랜치) |
-| 배포 | **대기 중**. Worker 하나로 배포하기로 결정. Cloudflare 계정에 R2가 아직 켜져 있지 않아 멈춤 → 사용자가 대시보드에서 R2를 켜면 10장 순서대로 진행 |
+| 배포 | Worker 하나로 배포 (10장). 계정에 R2가 꺼져 있어서 사진 저장소를 **임시로 KV**로 바꿈 (`src/server/images.ts`) |
 | 코드 주석 | 모든 소스 파일에 한국어 주석(파일 머리말 + 함수·컴포넌트 설명) |
 
 ## 3. 기술 스택
@@ -29,7 +29,7 @@
 | 런타임 | Cloudflare Workers | compatibility_date 2025-10-08 | `wrangler.json` |
 | 상태 저장 | Durable Objects (SQLite 저장소) | | `Chat`(방마다), `Auth`(1개) |
 | 실시간 | partyserver / partysocket | 0.5.10 / 1.1.6 | 서버는 hibernate 모드 |
-| 파일 저장 | R2 버킷 `durable-chat-images` | | 첨부 사진, 방 로고 |
+| 파일 저장 | **Workers KV** `durable-chat-images` (임시, 원래 R2) | | 첨부 사진, 방 로고. 넣고 꺼내는 곳은 `src/server/images.ts` 하나 |
 | 화면 | React (UI 라이브러리 없음) | 19.2.1 | `src/client`, 직접 만든 `ui.tsx` |
 | 스타일 | 순수 CSS 한 파일 | | `public/styles.css`, SUIT 글꼴, 포인트 색 `--primary` |
 | 빌드 | esbuild | 0.27.0 | wrangler가 dev/deploy 때 자동 실행 → `public/dist` |
@@ -57,7 +57,7 @@ Worker  src/server/index.ts  ── 요청마다 실행, 쿠키 확인, 권한 �
   │      WebSocket 연결·접속자·검색·이전 대화·고정
   │      RPC: stats(), dailyCounts(), roomChanged(), destroy(), onlineUsers(), kick()
   │
-  └─▶ R2  IMAGES  (img/<uuid>.<확장자>)
+  └─▶ KV  IMAGES  (img/<uuid>.<확장자>, 메타데이터 contentType·uploader)  ← 임시. 원래 R2
 ```
 
 ### 4-1. 중요한 흐름
@@ -77,8 +77,8 @@ Worker  src/server/index.ts  ── 요청마다 실행, 쿠키 확인, 권한 �
   | 4004 | 비밀번호 변경·초기화 | 로그인 화면 |
   | 4005 | 방 삭제 | **로그아웃 없이** 방 목록으로 |
 
-- **사진**: 브라우저에서 긴 변 1600px로 줄임(`image.ts`) → `POST /api/upload` (Content-Type image/*) → R2에 `uploader` 메타데이터와 함께 저장 → 메시지에 키를 넣어 보내면 Chat DO가 "본인이 올린 것인지" 확인. `/img/*`는 로그인한 사람만 볼 수 있음.
-- **방 삭제**: Auth DO에서 방 행 삭제 → Chat DO `destroy()`(연결을 4005로 닫고 저장소 전부 삭제, 사진 키 반환) → R2에서 1000개씩 삭제.
+- **사진**: 브라우저에서 긴 변 1600px로 줄임(`image.ts`) → `POST /api/upload` (Content-Type image/*) → 사진 저장소(KV)에 `uploader` 메타데이터와 함께 저장 → 메시지에 키를 넣어 보내면 Chat DO가 "본인이 올린 것인지" 확인. `/img/*`는 로그인한 사람만 볼 수 있음.
+- **방 삭제**: Auth DO에서 방 행 삭제 → Chat DO `destroy()`(연결을 4005로 닫고 저장소 전부 삭제, 사진 키 반환) → 사진 저장소에서 삭제(KV는 하나씩이라 50개씩 동시에).
 
 ### 4-2. 데이터 (SQLite)
 
@@ -107,7 +107,7 @@ Chat DO (방마다):
 | POST `/api/rooms/:id`, `/api/rooms/:id/delete` | 방 관리자·전체 관리자 | 고치기·삭제 |
 | GET `/api/admin/users`, `/api/admin/rooms`, `/api/admin/dashboard?tz=` | 전체 관리자 | 관리자 화면 데이터 |
 | POST `/api/admin/reset`, `/delete`, `/unlock` | 전체 관리자 | 계정 관리 (다른 관리자 계정은 초기화·삭제 불가) |
-| GET `/img/*` | 로그인 | R2 사진 |
+| GET `/img/*` | 로그인 | 사진 (KV) |
 | WS `/parties/chat/:id` | 로그인 | 채팅 |
 
 JSON이 아닌 POST는 415로 거절(다른 사이트의 폼 전송 막기). WebSocket 메시지 형식은 `src/shared.ts`의 `ClientMessage`(보내는 것: add, edit, delete, pin, search, history), `Message`(받는 것: all, add, history, update, delete, pinned, room, search, presence, error)에 있습니다.
@@ -197,7 +197,7 @@ npm run check      # 커밋 전에 반드시
 - 같은 사진 키를 여러 메시지·로고에 쓰면 하나를 지울 때 사진이 같이 사라짐. 보내지 않은 업로드도 정리되지 않음 (`chat.ts` 사진 확인, `index.ts` 로고 확인). 참조 수를 세거나 "한 번만 쓰기" 표시가 필요.
 - 아주 오래된 고정 메시지로 이동할 때 그 사이 메시지가 2000개를 넘으면 최근 일부가 빠질 수 있음 (`chat.ts` `sendHistory`의 LIMIT 2000).
 - 화면 폭 약 1000px에서 관리자 표의 버튼이 잘릴 수 있다는 의견(확인 안 함).
-- 사진을 첨부했다가 빼거나 바꾸면, 보내지 않은 사진이 R2에 계속 남음 (`composer.tsx`). 주기적으로 정리하는 알람이 필요.
+- 사진을 첨부했다가 빼거나 바꾸면, 보내지 않은 사진이 저장소에 계속 남음 (`composer.tsx`). 주기적으로 정리하는 알람이 필요.
 - 다른 사이트 요청 막기가 `Content-Type`에 `application/json`이 **포함**됐는지로만 봄 (`index.ts` handleApi). SameSite=Strict 쿠키가 있어 실제로는 막히지만 `startsWith`가 더 엄격.
 - 채팅 소켓에 JSON `null`을 보내면 `msg.type`에서 오류가 남 (`chat.ts` onMessage). 연결만 그 메시지를 무시하면 됨.
 - `ADMIN_USERS`에 적은 아이디를 아무도 가입하지 않았으면 가입 코드를 아는 사람이 먼저 가입해 관리자가 될 수 있음 → 배포 직후 바로 `admin` 가입.
@@ -212,11 +212,21 @@ npm run check      # 커밋 전에 반드시
 - 브라우저 뒤로 가기로 열린 창 닫기, 휴대폰에서 접속자 이름 보기
 - 빈 방 안내 문구
 
+## 9-1. 사진 저장소: KV(임시) ↔ R2
+
+배포할 계정에 R2가 꺼져 있어서(대시보드에서 약관 동의 필요, code 10042) 사용자 요청으로 **임시로 KV**를 씁니다.
+- 한도: 값 25MiB(사진은 5MB까지라 충분), 무료 플랜 **쓰기·삭제 하루 1,000번**, 읽기 하루 100,000번. 사진이 많은 날엔 부족할 수 있음
+- 지운 사진은 다른 지역 캐시에 최대 60초쯤 남을 수 있음. 새로 올린 사진은 바로 읽힘
+- R2로 돌아가는 법: 대시보드에서 R2 켜기 → `npx wrangler r2 bucket create durable-chat-images` →
+  `wrangler.json`의 `kv_namespaces`를 `"r2_buckets": [{ "binding": "IMAGES", "bucket_name": "durable-chat-images" }]`로 →
+  `src/server/images.ts` 네 함수를 R2 API로(put에 httpMetadata/customMetadata, get, head, delete(배열)) → `npm run cf-typegen` → 테스트의 `env.IMAGES.get(...)`을 `head(...)`로.
+  KV에 있던 사진은 옮겨지지 않으니 필요하면 옮기는 스크립트를 따로 만들 것
+
 ## 10. 배포할 때 (요약)
 
 1. Cloudflare 계정 확인 → `npx wrangler whoami` (지금 로그인된 계정은 사용자가 배포하라고 확인한 계정)
-2. **R2 켜기**: Cloudflare 대시보드 → R2 → 사용 시작(약관 동의). 사용자가 직접 해야 함. 켜기 전에는 `r2 bucket list`가 code 10042로 실패
-3. `npx wrangler r2 bucket create durable-chat-images`
+2. 사진 저장소: KV 네임스페이스 `durable-chat-images`는 이미 만들어 `wrangler.json`의 `kv_namespaces`에 id를 넣어 둠 (새 계정이면 `npx wrangler kv namespace create durable-chat-images` 후 id 교체)
+3. (생략)
 4. `npm run check` → `npm run deploy`
 5. `npx wrangler secret put SIGNUP_CODE` (로컬과 같은 값, `.dev.vars`에서 읽어 넘기고 값을 출력하지 말 것). 넣기 전에는 가입이 막혀 있음
 6. 배포 주소에서 **가장 먼저 `admin`으로 가입** (다른 사람이 먼저 가입하면 그 사람이 관리자가 됨)

@@ -251,7 +251,7 @@ export class Auth extends DurableObject<Env> {
 	}
 
 	/**
-	 * 방 목록에서 지운다 (메시지·사진 정리는 Worker가 Chat DO의 destroy()와 R2로 따로 한다).
+	 * 방 목록에서 지운다 (메시지·사진 정리는 Worker가 Chat DO의 destroy()와 사진 저장소(images.ts)로 따로 한다).
 	 * @returns 지운 방, 없었으면 null
 	 */
 	deleteRoom(id: string): Room | null {

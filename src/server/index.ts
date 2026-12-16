@@ -3,14 +3,15 @@
  *
  * 라우트
  * - /api/*           REST API (handleApi). 로그인·가입·로그아웃, 방, 사진 업로드, 비밀번호, 관리자
- * - /img/<키>        R2 사진 보기 (serveImage). 로그인한 사람만
+ * - /img/<키>        사진 보기 (serveImage). 로그인한 사람만
  * - /parties/chat/<방 id>  채팅 WebSocket. 세션을 확인한 뒤 partyserver(routePartykitRequest)로 Chat DO에 넘긴다
  * - 나머지           정적 파일(public/, env.ASSETS). 없는 경로는 index.html (SPA)
  *
  * 연결 구조
  * - Auth DO 하나("main"): 계정, 세션, 로그인 시도 제한, 방 목록(rooms 테이블). authStub()으로 부른다.
  * - Chat DO 방마다 하나(이름 = 방 id): 메시지, 접속자. chatRoom()으로 부른다.
- * - R2(env.IMAGES): 업로드한 사진과 방 로고. 키는 img/<uuid>.<확장자>, 메타데이터 uploader에 올린 사람.
+ * - 사진 저장소(env.IMAGES, images.ts. 지금은 임시로 KV, 원래 R2): 업로드한 사진과 방 로고.
+ *   키는 img/<uuid>.<확장자>, 메타데이터 uploader에 올린 사람.
  * - WebSocket을 열 때 Worker가 확인한 값을 헤더로 Chat DO에 넘긴다:
  *   x-chat-user(아이디), x-chat-session(세션 id = 토큰 해시), x-chat-expires(만료 ms),
  *   x-chat-manager("1"이면 이 방을 고칠 수 있는 사람). 클라이언트가 보낸 같은 헤더는 덮어쓴다.
@@ -44,6 +45,7 @@ import {
 	type RoomSummary,
 } from "../shared";
 import { isAdmin } from "./admin";
+import { deleteImages, getImage, imageUploader, putImage } from "./images";
 import { type AuthResult, LIMITS, lockedMessage, type Session, SESSION_MAX_AGE_SEC } from "./auth";
 import { EXPIRES_HEADER, type KickOptions, MANAGER_HEADER, SESSION_HEADER, USER_HEADER } from "./chat";
 
@@ -318,9 +320,9 @@ function sniffImage(bytes: Uint8Array): string | null {
 
 /**
  * POST /api/upload: 본문이 사진 바이트 그대로 (Content-Type: image/*).
- * 크기(MAX_IMAGE_BYTES)와 실제 형식(sniffImage)을 확인하고 R2에 새 키로 저장한다.
+ * 크기(MAX_IMAGE_BYTES)와 실제 형식(sniffImage)을 확인하고 사진 저장소에 새 키로 저장한다.
  * 메타데이터 uploader에 올린 사람을 적어 두어, 메시지·로고에 붙일 때 본인 사진인지 확인한다.
- * @returns { image: R2 키 }. 메시지에 붙이거나 방 로고로 쓴다
+ * @returns { image: 사진 키 }. 메시지에 붙이거나 방 로고로 쓴다
  */
 async function uploadImage(request: Request, env: Env, session: Session) {
 	// Content-Length로 먼저 거르고, 실제 길이로 한 번 더 (헤더는 없거나 틀릴 수 있다)
@@ -334,16 +336,13 @@ async function uploadImage(request: Request, env: Env, session: Session) {
 
 	// 키는 서버가 정한다 (클라이언트가 고른 이름·경로는 쓰지 않음)
 	const key = `img/${crypto.randomUUID()}.${IMAGE_TYPES[type]}`;
-	await env.IMAGES.put(key, bytes, {
-		httpMetadata: { contentType: type },
-		customMetadata: { uploader: session.username },
-	});
+	await putImage(env, key, bytes, { contentType: type, uploader: session.username });
 	return json({ image: key });
 }
 
 /**
- * GET /img/<키>: R2 사진을 내려준다.
- * 보안: 로그인 확인, 키 모양 확인(IMAGE_KEY_RE, 다른 R2 객체는 못 읽게),
+ * GET /img/<키>: 사진을 내려준다.
+ * 보안: 로그인 확인, 키 모양 확인(IMAGE_KEY_RE, 저장소의 다른 키는 못 읽게),
  * nosniff + CSP default-src 'none'(사진 주소를 직접 열어도 스크립트가 돌지 않게).
  */
 async function serveImage(request: Request, env: Env, key: string) {
@@ -352,12 +351,12 @@ async function serveImage(request: Request, env: Env, key: string) {
 	if (!session) return new Response("Unauthorized", { status: 401 });
 	if (!IMAGE_KEY_RE.test(key)) return new Response("Not found", { status: 404 });
 
-	const object = await env.IMAGES.get(key);
-	if (!object) return new Response("Not found", { status: 404 });
-	return new Response(object.body, {
+	const image = await getImage(env, key);
+	if (!image) return new Response("Not found", { status: 404 });
+	return new Response(image.bytes, {
 		headers: {
-			"Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
-			"Content-Length": String(object.size),
+			"Content-Type": image.contentType,
+			"Content-Length": String(image.bytes.byteLength),
 			// 같은 주소의 사진은 바뀌지 않으므로 브라우저에 오래 저장 (공용 캐시에는 저장 안 함)
 			"Cache-Control": "private, max-age=31536000, immutable",
 			"X-Content-Type-Options": "nosniff",
@@ -391,23 +390,18 @@ async function readRoomInput(
 	const logo = body.logo ? String(body.logo) : null;
 	// 보안: 새 로고는 키 모양과 uploader를 확인한다 (남의 사진이나 임의의 정적 파일을 로고로 못 쓰게)
 	if (logo && logo !== current?.logo) {
-		const head = IMAGE_KEY_RE.test(logo) ? await env.IMAGES.head(logo) : null;
-		if (!head || head.customMetadata?.uploader !== user) {
+		const uploader = IMAGE_KEY_RE.test(logo) ? await imageUploader(env, logo) : null;
+		if (uploader !== user) {
 			return error("로고 사진을 찾을 수 없습니다. 다시 올려 주세요.");
 		}
 	}
 	return { title, logo };
 }
 
-/** R2는 한 번에 1000개까지만 지울 수 있다 */
-const R2_DELETE_MAX = 1000;
-
 /** 올린 사진(img/…)만 지운다. 기본 로고(logo.webp)는 그대로 */
 async function deleteUploaded(env: Env, keys: (string | null | undefined)[]) {
 	const uploaded = keys.filter((k): k is string => !!k && IMAGE_KEY_RE.test(k));
-	for (let i = 0; i < uploaded.length; i += R2_DELETE_MAX) {
-		await env.IMAGES.delete(uploaded.slice(i, i + R2_DELETE_MAX));
-	}
+	await deleteImages(env, uploaded);
 }
 
 /**
@@ -469,7 +463,7 @@ async function handleRooms(request: Request, env: Env, session: Session, rest: s
 		const updated = await auth.updateRoom(room.id, input.title, input.logo);
 		// 로고를 확인하는 사이 다른 사람이 방을 지웠을 수 있다
 		if (!updated) return error("방을 찾을 수 없습니다.", 404);
-		// 로고를 바꿨거나 뺐으면 예전에 올린 로고 사진은 R2에서 지운다
+		// 로고를 바꿨거나 뺐으면 예전에 올린 로고 사진은 저장소에서 지운다
 		if (room.logo !== updated.logo) await deleteUploaded(env, [room.logo]);
 		// 들어와 있는 사람들의 맨 위 바도 바로 바뀌게
 		await (await chatRoom(env, room.id)).roomChanged(updated);

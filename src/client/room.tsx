@@ -725,7 +725,7 @@ export function ChatRoom({
 				</Modal>
 			)}
 
-			{/* 사진 크게 보기. 사진 주소는 "/" + R2 키 (서버가 /img/... 를 R2에서 꺼내 준다) */}
+			{/* 사진 크게 보기. 사진 주소는 "/" + 사진 키 (서버가 /img/... 를 사진 저장소에서 꺼내 준다) */}
 			{photo?.image && (
 				<Modal title={`${photo.user}님의 사진`} size="lg" onClose={() => setPhoto(null)}>
 					<div className="photo-view">

@@ -136,10 +136,10 @@ describe("방 안", () => {
 
 		const res = await post(`/api/rooms/${room.id}/delete`, {}, { cookie: owner });
 		expect(res.status).toBe(200);
-		// 방에 있던 사람은 4005로 끊기고, R2의 메시지 사진과 로고가 지워지고, 목록에서 빠진다
+		// 방에 있던 사람은 4005로 끊기고, 메시지 사진과 로고가 지워지고, 목록에서 빠진다
 		expect((await member.closed()).code).toBe(CLOSE.roomDeleted);
-		expect(await env.IMAGES.head(photo)).toBeNull();
-		expect(await env.IMAGES.head(logo)).toBeNull();
+		expect(await env.IMAGES.get(photo)).toBeNull();
+		expect(await env.IMAGES.get(logo)).toBeNull();
 		expect((await listRooms(owner)).some((r) => r.id === room.id)).toBe(false);
 	});
 

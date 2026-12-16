@@ -40,10 +40,10 @@
 			}
 		]
 	},
-	"r2_buckets": [
+	"kv_namespaces": [
 		{
 			"binding": "IMAGES",
-			"bucket_name": "durable-chat-images"
+			"id": "bbdb4e2be9964db09694ccb03ae9e760"
 		}
 	],
 	"observability": {

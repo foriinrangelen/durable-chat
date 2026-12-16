@@ -5,7 +5,7 @@
  * - 메시지 삭제·수정·고정: 본인/관리자 권한, 수정 시각, 고정 목록 방송
  * - 검색과 이전 대화: LIKE의 %·_ 그대로 찾기, 처음 100개 + 위로 올리면 50개씩
  * - 최근 메시지 목록: 많이 지워도 그 앞의 메시지로 채워서 보낸다
- * - 사진: 업로드 형식 검사(R2), 로그인한 사람만 보기, 남의 사진 쓰기 금지, 메시지 지우면 사진도 삭제
+ * - 사진: 업로드 형식 검사, 로그인한 사람만 보기, 남의 사진 쓰기 금지, 메시지 지우면 사진도 삭제
  * - 연결 끊기: 로그아웃(4001), 계정 삭제(4003), 세션 만료(4002) 때 서버가 끊는 코드
  * 같은 파일의 테스트끼리 "main" 방의 메시지가 쌓이므로, 개수는 범위로 확인하는 곳이 있다.
  */
@@ -215,7 +215,7 @@ describe("사진", () => {
 		expect(view.status).toBe(200);
 		expect(view.headers.get("Content-Type")).toBe("image/png");
 		expect(view.headers.get("Cache-Control")).toContain("private");
-		// 본문을 다 읽어 R2 스트림을 닫는다
+		// 본문을 다 읽어 응답 스트림을 닫는다
 		await view.arrayBuffer();
 	});
 
@@ -242,9 +242,9 @@ describe("사진", () => {
 
 		owner.send({ type: "delete", id: mid });
 		await owner.next("delete", (m) => m.id === mid);
-		// R2 사진 삭제는 응답을 기다리지 않고 뒤에서(waitUntil) 하므로 잠깐 기다린다
+		// 사진 삭제는 응답을 기다리지 않고 뒤에서(waitUntil) 하므로 잠깐 기다린다
 		await sleep(100);
-		expect(await env.IMAGES.head(image)).toBeNull();
+		expect(await env.IMAGES.get(image)).toBeNull();
 		thief.close();
 		owner.close();
 	});

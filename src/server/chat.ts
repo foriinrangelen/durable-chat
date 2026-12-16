@@ -14,7 +14,7 @@
  *   메모리 변수가 아니라 connection.setState()로 저장한다 (잠들었다 깨어나도 남는다).
  * - 알람: 연결 중 가장 먼저 만료되는 세션 시각에 맞춰 두고, 시간이 되면 그 연결을 4002로 끊는다.
  * - Worker가 RPC로 부르는 메서드: kick, roomChanged, destroy, stats, dailyCounts, onlineUsers.
- * - 사진 원본은 R2(env.IMAGES)에 있고, 메시지에는 키만 저장한다. 메시지를 지우면 사진도 R2에서 지운다.
+ * - 사진 원본은 사진 저장소(images.ts, 지금은 KV)에 있고, 메시지에는 키만 저장한다. 메시지를 지우면 사진도 지운다.
  * - 끊는 코드(4001~4005)는 shared.ts의 CLOSE 참고.
  */
 import {
@@ -38,6 +38,7 @@ import {
 	SEARCH_LIMIT,
 } from "../shared";
 import { isAdmin } from "./admin";
+import { deleteImages, imageUploader } from "./images";
 
 /** 메모리에 들고 있다가 접속 직후("all") 보내는 최근 메시지 수 */
 const HISTORY_LIMIT = 100;
@@ -287,7 +288,7 @@ export class Chat extends Server<Env> {
 
 	/**
 	 * 방 삭제: 모두 내보내고 저장한 것을 전부 지운다. 지워야 할 사진 키를 돌려준다.
-	 * Worker가 Auth DO에서 방을 먼저 지운 뒤 부르고, 돌려받은 키로 R2 사진을 지운다.
+	 * Worker가 Auth DO에서 방을 먼저 지운 뒤 부르고, 돌려받은 키로 사진을 지운다.
 	 * deleteAll()은 SQLite 테이블까지 지우므로, 이후에는 destroyed로 빈 값을 돌려준다.
 	 */
 	async destroy(): Promise<string[]> {
@@ -386,7 +387,7 @@ export class Chat extends Server<Env> {
 	/**
 	 * 새 메시지 저장 후 방 전체에 "add"를 보낸다.
 	 * 내용은 앞뒤 공백을 빼고 MAX_MESSAGE_LENGTH로 자른다. 내용도 사진도 없으면 무시한다.
-	 * 보안: 사진은 키 모양(IMAGE_KEY_RE)과 R2 메타데이터의 uploader가 보낸 사람과 같은지 확인한다
+	 * 보안: 사진은 키 모양(IMAGE_KEY_RE)과 사진 저장소 메타데이터의 uploader가 보낸 사람과 같은지 확인한다
 	 * (남이 올린 사진 키를 가져다 붙이지 못하게). 실패하면 보낸 사람에게만 error(failed: "send").
 	 */
 	async addMessage(
@@ -402,8 +403,8 @@ export class Chat extends Server<Env> {
 		let imageH: number | null = null;
 		if (msg.image) {
 			const key = String(msg.image);
-			const head = IMAGE_KEY_RE.test(key) ? await this.env.IMAGES.head(key) : null;
-			if (!head || head.customMetadata?.uploader !== user) {
+			const uploader = IMAGE_KEY_RE.test(key) ? await imageUploader(this.env, key) : null;
+			if (uploader !== user) {
 				return this.send(connection, {
 					type: "error",
 					error: "사진을 찾을 수 없습니다. 다시 올려 주세요.",
@@ -527,7 +528,7 @@ export class Chat extends Server<Env> {
 
 	/**
 	 * 메시지 삭제. 권한: 본인 메시지, 또는 방 관리자·전체 관리자(ConnState.manager).
-	 * DB에서 지우고 첨부 사진도 R2에서 지운 뒤, 방 전체에 "delete"(고정돼 있었으면 "pinned"도)를 보낸다.
+	 * DB에서 지우고 첨부 사진도 저장소에서 지운 뒤, 방 전체에 "delete"(고정돼 있었으면 "pinned"도)를 보낸다.
 	 */
 	deleteMessage(connection: Connection<ConnState>, user: string, id: string) {
 		const row = this.findMessage(id);
@@ -543,8 +544,8 @@ export class Chat extends Server<Env> {
 		// 최근 목록에서 빠진 만큼 그 앞의 메시지로 채운다
 		// (최근 메시지를 전부 지우면 새로 들어온 사람에게 이전 대화가 안 보이던 문제)
 		this.loadRecent();
-		// R2 삭제는 응답을 기다리지 않고 뒤에서 (waitUntil로 끝날 때까지 DO가 살아 있게)
-		if (row.image) this.ctx.waitUntil(this.env.IMAGES.delete(row.image));
+		// 사진 삭제는 응답을 기다리지 않고 뒤에서 (waitUntil로 끝날 때까지 DO가 살아 있게)
+		if (row.image) this.ctx.waitUntil(deleteImages(this.env, [row.image]));
 		this.broadcastJson({ type: "delete", id: row.id });
 		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
 	}

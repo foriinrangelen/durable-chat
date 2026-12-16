@@ -16,7 +16,7 @@
  * - POST /api/rooms/:id          이름·로고 바꾸기 { title, logo }. 서버가 방 안 사람들에게 "room" 메시지를 보낸다
  * - GET  /api/rooms/:id/manage   방 관리 창의 방 정보와 숫자
  * - POST /api/rooms/:id/delete   방 삭제. 방 안 사람들의 연결은 닫힘 코드 4005로 끊긴다
- * - POST /api/upload             로고 사진 올리기 (image.ts uploadImage). 돌려받은 R2 키를 logo로 저장한다
+ * - POST /api/upload             로고 사진 올리기 (image.ts uploadImage). 돌려받은 사진 키를 logo로 저장한다
  *
  * 방 관리 창은 index.tsx가 App 맨 아래에 한 번만 그린다 (방 목록·채팅방·관리자 페이지 어디서 열어도 같은 창).
  */
@@ -436,7 +436,7 @@ function ManageBody({
  * 방 이름·로고 입력칸과 저장. 방 만들기 창과 방 관리 창이 같이 쓴다.
  *
  * room: 고칠 방. null이면 새 방 만들기 (POST /api/rooms), 있으면 고치기 (POST /api/rooms/:id).
- * 로고는 고르는 즉시 줄여서(prepareImage) 서버에 올리고(POST /api/upload), 돌려받은 R2 키를 logo에 둔다.
+ * 로고는 고르는 즉시 줄여서(prepareImage) 서버에 올리고(POST /api/upload), 돌려받은 사진 키를 logo에 둔다.
  * 실제로 방에 적용되는 것은 저장할 때다.
  *
  * 돌려주는 것
@@ -447,7 +447,7 @@ function ManageBody({
  */
 function useRoomForm(room: Room | null) {
 	const [title, setTitle] = useState(room?.title ?? "");
-	const [logo, setLogo] = useState<string | null>(room?.logo ?? null); // 저장할 로고의 R2 키 (예: img/….webp)
+	const [logo, setLogo] = useState<string | null>(room?.logo ?? null); // 저장할 로고의 사진 키 (예: img/….webp)
 	// 올리는 중인 로고. 업로드가 끝나기 전에도 바로 보이게 내 컴퓨터의 파일을 blob: 주소로 보여 준다
 	const [preview, setPreview] = useState<string | null>(null);
 	const [uploading, setUploading] = useState(false);

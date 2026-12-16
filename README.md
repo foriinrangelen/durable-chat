@@ -76,7 +76,7 @@
 | Worker (`src/server/index.ts`) | 요청마다 | `/api/*` 처리, 쿠키 확인, 사진 업로드·보기, 채팅 연결 전 인증 |
 | `Chat` Durable Object | 방마다 1개 (이름 = 방 id) | WebSocket 연결, 메시지·고정 저장(SQLite), 접속자, 검색, 만료된 연결 끊기 |
 | `Auth` Durable Object | `main` 1개 | 계정(PBKDF2 비밀번호 해시), 세션(토큰은 SHA-256 해시로만 저장), 시도 제한, **방 목록**, 하루 한 번 만료 세션 정리 |
-| R2 버킷 `durable-chat-images` | | 첨부 사진, 방 로고 |
+| KV `durable-chat-images` (임시, 원래 R2) | | 첨부 사진, 방 로고 (`src/server/images.ts`) |
 
 - 세션은 HttpOnly, SameSite=Strict 쿠키. 채팅 WebSocket(`/parties/chat/<방 id>`)은 Worker가 쿠키와 방이 있는지 확인한 뒤에만 연결되고, 보낸 사람 이름은 서버가 정합니다.
 - 로그아웃·계정 삭제·비밀번호 변경 때는 모든 방에서 그 사람의 연결을 끊습니다.
@@ -116,9 +116,9 @@ npm run check      # 타입 검사 + 테스트 + 배포 미리보기
 
 ```
 npx wrangler login                              # 브라우저에서 Cloudflare 로그인
-npx wrangler r2 bucket create durable-chat-images
-npx wrangler secret put SIGNUP_CODE             # 가입 코드 입력
+npx wrangler kv namespace create durable-chat-images   # 나온 id를 wrangler.json의 kv_namespaces에
 npm run deploy
+npx wrangler secret put SIGNUP_CODE             # 가입 코드 입력
 ```
 
 배포 주소(`https://durable-chat.<계정>.workers.dev`)에 들어가 **먼저 `admin`으로 가입**합니다(긴 비밀번호로).
