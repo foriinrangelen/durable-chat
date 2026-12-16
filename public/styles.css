@@ -1944,17 +1944,6 @@ mark {
 	flex-shrink: 0;
 }
 
-.admin-btn {
-	height: 40px;
-	border-color: var(--primary-100);
-	color: var(--primary);
-}
-
-.admin-btn:hover:not(:disabled) {
-	background: var(--primary-50);
-	border-color: var(--primary-100);
-}
-
 .auth-notice {
 	margin-bottom: 18px;
 }
@@ -1980,51 +1969,23 @@ code {
 /* ========== 관리자 페이지 ========== */
 
 .admin-page {
-	flex: 1;
-	min-height: 0;
 	display: flex;
 	flex-direction: column;
 	max-width: 1080px;
 	width: 100%;
 	margin: 0 auto;
-	overflow: hidden;
 }
 
 .admin-head {
-	display: grid;
-	grid-template-columns: 1fr auto 1fr;
+	display: flex;
 	align-items: center;
+	justify-content: space-between;
 	gap: 12px;
-	padding: 18px 20px;
+	padding: 14px 20px;
 	border-bottom: 1px solid var(--gray-100);
 }
 
-.admin-head > :first-child {
-	justify-self: start;
-}
-
-.admin-head > :last-child {
-	justify-self: end;
-}
-
-.admin-title {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	font-size: 20px;
-	font-weight: 800;
-	letter-spacing: -0.04em;
-}
-
-.title-icon.shield {
-	background: var(--primary-50);
-	color: var(--primary);
-}
-
 .admin-body {
-	flex: 1;
-	min-height: 0;
-	overflow-y: auto;
 	display: flex;
 	flex-direction: column;
 	gap: 18px;
@@ -2248,7 +2209,51 @@ code {
 
 /* ========== 좁은 화면 ========== */
 
-/* ---------- 방 목록 ---------- */
+/* ---------- 맨 위 바 제목, 방 목록, 방 관리 ---------- */
+
+.page-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	font-size: 18px;
+	font-weight: 800;
+	letter-spacing: -0.03em;
+	color: var(--gray-900);
+}
+
+.page-title .title-icon {
+	flex-shrink: 0;
+	background: var(--primary-50);
+	color: var(--primary);
+}
+
+.page-title-text {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	min-width: 0;
+	white-space: nowrap;
+}
+
+.page-title-sub {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--gray-500);
+}
+
+.bar-btn {
+	height: 40px;
+	border-color: var(--primary-100);
+	color: var(--primary);
+}
+
+.bar-btn:hover:not(:disabled) {
+	background: var(--primary-50);
+	border-color: var(--primary-100);
+}
 
 .view.scroll {
 	overflow-y: auto;
@@ -2256,41 +2261,12 @@ code {
 	padding: 22px 24px 24px;
 }
 
-.rooms-page {
+.rooms-page,
+.manage-page {
 	width: 100%;
-	max-width: 880px;
-	margin: 12px auto 0;
-	padding: 24px;
-}
-
-.rooms-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding-bottom: 18px;
-	border-bottom: 1px solid var(--gray-100);
-}
-
-.rooms-title {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	font-size: 22px;
-	font-weight: 800;
-	letter-spacing: -0.03em;
-	color: var(--gray-900);
-}
-
-.rooms-title .title-icon {
-	background: var(--primary-50);
-	color: var(--primary);
-}
-
-.rooms-head-right {
-	display: flex;
-	align-items: center;
-	gap: 8px;
+	max-width: 960px;
+	margin: 0 auto;
+	padding: 22px 24px 24px;
 }
 
 .rooms-toolbar {
@@ -2298,7 +2274,7 @@ code {
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	margin: 18px 0 14px;
+	margin-bottom: 16px;
 }
 
 .rooms-toolbar .field-help {
@@ -2309,80 +2285,97 @@ code {
 	flex-shrink: 0;
 }
 
-.room-list {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-	gap: 12px;
+/* 방 목록: 한 줄에 방 하나 */
+.room-rows {
 	margin: 0;
 	padding: 0;
 	list-style: none;
-}
-
-.room-item {
-	position: relative;
-}
-
-.room-card {
-	display: flex;
-	align-items: center;
-	gap: 14px;
-	width: 100%;
-	min-height: 84px;
-	padding: 14px 48px 14px 14px;
 	border: 1px solid var(--gray-200);
 	border-radius: var(--radius-lg);
+	overflow: hidden;
+}
+
+.room-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-right: 14px;
+	border-top: 1px solid var(--gray-100);
 	background: #fff;
+	transition: background 0.15s;
+}
+
+.room-row:first-child {
+	border-top: 0;
+}
+
+.room-row:hover {
+	background: var(--gray-25);
+}
+
+.room-row-main {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	min-height: 76px;
+	padding: 12px 8px 12px 16px;
+	border: 0;
+	background: none;
 	text-align: left;
 	cursor: pointer;
-	transition:
-		border-color 0.15s,
-		box-shadow 0.15s,
-		transform 0.15s;
 }
 
-.room-card:hover {
-	border-color: var(--primary-200);
-	box-shadow: var(--shadow-soft);
-	transform: translateY(-1px);
-}
-
-.room-card:focus-visible {
+.room-row-main:focus-visible {
 	outline: none;
-	box-shadow: 0 0 0 4px var(--primary-100);
+	box-shadow: inset 0 0 0 3px var(--primary-100);
+}
+
+.room-row-main .room-info {
+	flex: 1;
+}
+
+.room-row-main:hover .room-name {
+	color: var(--primary);
+}
+
+.room-enter {
+	display: flex;
+	color: var(--gray-400);
 }
 
 .room-logo {
 	flex-shrink: 0;
 	display: grid;
 	place-items: center;
-	width: 56px;
-	height: 56px;
+	width: 88px;
+	height: 48px;
+	padding: 6px;
 	border: 1px solid var(--gray-100);
 	border-radius: var(--radius-md);
 	background: #fff;
-	object-fit: contain;
-	padding: 6px;
+	overflow: hidden;
 }
 
-/* 가로로 긴 로고도 보이게 */
-img.room-logo.lg {
-	width: 96px;
-	padding: 8px;
+.room-logo img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
 }
 
 .room-logo.placeholder {
-	padding: 0;
 	border: 0;
 	background: var(--primary-50);
 	color: var(--primary);
-	font-size: 22px;
+	font-size: 20px;
 	font-weight: 800;
 }
 
 .room-info {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 4px;
 	min-width: 0;
 }
 
@@ -2391,21 +2384,26 @@ img.room-logo.lg {
 	font-weight: 800;
 	color: var(--gray-900);
 	overflow-wrap: anywhere;
+	transition: color 0.15s;
 }
 
 .room-meta {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px 12px;
+	gap: 2px 6px;
 	font-size: 12.5px;
 	color: var(--gray-500);
 }
 
 .room-online {
+	flex-shrink: 0;
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
+	gap: 6px;
+	min-width: 78px;
+	font-size: 13px;
 	font-weight: 700;
+	color: var(--gray-500);
 }
 
 .room-online .status-dot {
@@ -2420,14 +2418,110 @@ img.room-logo.lg {
 	background: var(--green);
 }
 
-.room-actions {
-	position: absolute;
-	top: 10px;
-	right: 8px;
+.room-manage-btn {
+	flex-shrink: 0;
 }
 
-.room-actions .icon-btn {
-	color: var(--gray-500);
+/* 방 관리 */
+.manage-page {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.stats.four {
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.manage-section {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.manage-section .field-help {
+	margin: 0;
+}
+
+.manage-room {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	padding: 14px 16px;
+	border: 1px solid var(--gray-200);
+	border-radius: var(--radius-lg);
+}
+
+.manage-room .room-info {
+	flex: 1;
+}
+
+.people {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.person {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 32px;
+	padding: 0 12px;
+	border: 1px solid var(--gray-200);
+	border-radius: 8px;
+	font-size: 13.5px;
+	font-weight: 700;
+	color: var(--gray-700);
+}
+
+.danger-zone {
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 16px;
+	border: 1px solid var(--red-100);
+	border-radius: var(--radius-lg);
+	background: #fffafa;
+}
+
+.danger-zone > div {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+/* 전체 관리자 페이지의 방 표 */
+.user-row.room-admin-row {
+	grid-template-columns: minmax(220px, 1.6fr) 1fr 1fr 80px minmax(270px, 1.4fr);
+}
+
+.room-admin-row .user-cell {
+	gap: 12px;
+}
+
+.room-admin-row .room-logo {
+	width: 64px;
+	height: 38px;
+	padding: 4px;
+}
+
+.room-admin-row .room-logo.placeholder {
+	font-size: 16px;
+}
+
+.room-admin-row .room-name {
+	font-size: 14.5px;
+}
+
+.online-count {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 }
 
 .menu-head {
@@ -2450,48 +2544,141 @@ img.room-logo.lg {
 	color: var(--red-600);
 }
 
-/* 방 만들기 모달 */
-.logo-pick {
-	display: flex;
-	align-items: center;
-	gap: 14px;
+/* 방 만들기 모달: 큰 상자를 눌러 로고 올리기 */
+.logo-drop-wrap {
+	position: relative;
 }
 
-.logo-preview {
+.logo-drop {
 	position: relative;
 	display: grid;
 	place-items: center;
-	width: 120px;
-	height: 64px;
-	flex-shrink: 0;
+	width: 100%;
+	height: 140px;
+	padding: 0;
 	border: 1.5px dashed var(--gray-300);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-lg);
 	background: var(--gray-50);
-	color: var(--gray-400);
+	color: var(--gray-500);
+	cursor: pointer;
 	overflow: hidden;
+	transition:
+		border-color 0.15s,
+		background 0.15s,
+		box-shadow 0.15s;
 }
 
-.logo-preview img {
+.logo-drop:hover:not(:disabled),
+.logo-drop.dragging {
+	border-color: var(--primary);
+	background: var(--primary-50);
+	color: var(--primary);
+}
+
+.logo-drop:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 4px var(--primary-100);
+}
+
+.logo-drop:disabled {
+	cursor: progress;
+}
+
+.logo-drop.has-logo {
+	border-style: solid;
+	border-color: var(--gray-200);
+	background: #fff;
+}
+
+.logo-drop img {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
+	padding: 18px 24px;
 	object-fit: contain;
-	padding: 6px;
 }
 
-.logo-preview.uploading img {
-	opacity: 0.5;
+.logo-drop.uploading img {
+	opacity: 0.45;
 }
 
-.logo-preview .spinner {
+.logo-drop .spinner {
 	position: absolute;
 }
 
-.logo-buttons {
+.logo-drop-empty {
 	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+}
+
+.logo-drop-empty b {
+	font-size: 15px;
+	color: var(--gray-800);
+}
+
+.logo-drop:hover .logo-drop-empty b,
+.logo-drop.dragging .logo-drop-empty b {
+	color: var(--primary);
+}
+
+/* 로고가 있을 때 마우스를 올리면 "눌러서 바꾸기" */
+.logo-drop-hint {
+	position: absolute;
+	left: 50%;
+	bottom: 10px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 8px;
+	background: rgba(15, 23, 42, 0.72);
+	color: #fff;
+	font-size: 12.5px;
+	font-weight: 700;
+	opacity: 0;
+	transform: translate(-50%, 4px);
+	transition:
+		opacity 0.15s,
+		transform 0.15s;
+}
+
+.logo-drop:hover .logo-drop-hint,
+.logo-drop:focus-visible .logo-drop-hint {
+	opacity: 1;
+	transform: translate(-50%, 0);
+}
+
+@media (hover: none) {
+	.logo-drop-hint {
+		opacity: 1;
+		transform: translate(-50%, 0);
+	}
+}
+
+.logo-remove {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border: 1px solid var(--gray-200);
+	border-radius: 8px;
+	background: #fff;
+	color: var(--gray-600);
+	cursor: pointer;
+	box-shadow: var(--shadow-soft);
+}
+
+.logo-remove:hover {
+	border-color: var(--red-600);
+	color: var(--red-600);
 }
 
 .topbar-preview {
@@ -2519,14 +2706,22 @@ img.room-logo.lg {
 
 /* 좁아지면 맨 위 바에서 방 이름이 먼저 보이게 */
 @media (max-width: 900px) {
-	.topbar .admin-btn-label,
+	.topbar .bar-btn-label,
 	.topbar .tag.admin {
 		display: none;
 	}
 
-	.topbar .admin-btn {
+	.topbar .bar-btn {
 		width: 40px;
 		padding: 0;
+	}
+
+	.room-online {
+		min-width: 0;
+	}
+
+	.user-row.room-admin-row {
+		grid-template-columns: 1fr;
 	}
 
 	.room-brand .brand-logo {
@@ -2585,13 +2780,9 @@ img.room-logo.lg {
 		padding: 14px 12px 12px;
 	}
 
-	.rooms-page {
-		margin-top: 0;
+	.rooms-page,
+	.manage-page {
 		padding: 16px;
-	}
-
-	.rooms-title {
-		font-size: 19px;
 	}
 
 	.rooms-toolbar {
@@ -2599,8 +2790,68 @@ img.room-logo.lg {
 		align-items: stretch;
 	}
 
-	.room-list {
-		grid-template-columns: 1fr;
+	.page-title {
+		font-size: 16px;
+	}
+
+	.page-title-sub {
+		display: none;
+	}
+
+	/* 방 한 줄: 로고 작게, 접속 수는 이름 아래로 */
+	.room-row {
+		padding-right: 10px;
+	}
+
+	.room-row-main {
+		flex-wrap: wrap;
+		gap: 4px 12px;
+		padding: 12px 4px 12px 12px;
+	}
+
+	.room-logo {
+		width: 64px;
+		height: 40px;
+	}
+
+	.room-row-main .room-info {
+		flex: 1 1 calc(100% - 110px);
+	}
+
+	.room-row-main .room-online {
+		order: 3;
+		margin-left: 76px;
+		font-size: 12.5px;
+	}
+
+	.room-enter {
+		display: none;
+	}
+
+	.room-manage-label {
+		display: none;
+	}
+
+	.btn.sm.room-manage-btn {
+		width: 36px;
+		padding: 0;
+	}
+
+	.stats.four {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.manage-room {
+		flex-wrap: wrap;
+	}
+
+	.manage-room .btn {
+		width: 100%;
+	}
+
+	.danger-zone {
+		flex-direction: column;
+		align-items: stretch;
 	}
 
 	.stage-inner {
@@ -2639,23 +2890,8 @@ img.room-logo.lg {
 		display: none;
 	}
 
-	.admin-btn-label {
-		display: none;
-	}
-
-	.admin-btn {
-		width: 40px;
-		padding: 0;
-	}
-
 	.admin-head {
-		grid-template-columns: auto 1fr auto;
-		padding: 14px;
-	}
-
-	.admin-title {
-		justify-self: center;
-		font-size: 17px;
+		padding: 12px 14px;
 	}
 
 	.admin-body {

@@ -48,7 +48,8 @@ export function ChatRoom({
 	const [pinned, setPinned] = useState<ChatMessage[]>([]);
 	const [users, setUsers] = useState<string[]>([]);
 	const [connected, setConnected] = useState(false);
-	const [isAdmin, setIsAdmin] = useState(admin);
+	// 남의 메시지도 지울 수 있는지 (방 관리자 또는 전체 관리자)
+	const [canManage, setCanManage] = useState(admin);
 	const [loaded, setLoaded] = useState(false); // 서버에서 처음 목록을 받았는지
 	const [allUsers, setAllUsers] = useState<string[]>([]); // 멘션 자동완성용
 	const [sheet, setSheet] = useState<"pinned" | null>(null);
@@ -176,7 +177,7 @@ export function ChatRoom({
 					setMessages([...older, ...msg.messages]);
 					setHasMore(older.length ? hasMoreRef.current : msg.hasMore);
 					setPinned(msg.pinned);
-					setIsAdmin(msg.me.admin);
+					setCanManage(msg.me.manager);
 					setLoaded(true);
 					break;
 				}
@@ -484,7 +485,7 @@ export function ChatRoom({
 								mine={m.user === user}
 								me={user}
 								known={known}
-								canDelete={m.user === user || isAdmin}
+								canDelete={m.user === user || canManage}
 								canEdit={canEdit(m)}
 								onEdit={() => setEditing(m)}
 								onPin={() => togglePin(m)}
@@ -552,7 +553,7 @@ export function ChatRoom({
 								고치기
 							</button>
 						)}
-						{(actionFor.user === user || isAdmin) && (
+						{(actionFor.user === user || canManage) && (
 							<button
 								type="button"
 								className="btn danger-outline block"

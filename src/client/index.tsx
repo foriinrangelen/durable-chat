@@ -1,20 +1,22 @@
 import { createRoot } from "react-dom/client";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
+import { BarButton, UserMenu } from "./account";
 import { AdminPage } from "./admin";
 import { api, type Me } from "./api";
 import { LoginPage } from "./auth";
 import { setBaseTitle } from "./notify";
 import { ChatRoom } from "./room";
-import { RoomBar, RoomListPage } from "./rooms";
+import { BackButton, PageTitle, RoomBrand, RoomListPage, RoomManagePage, TopBar } from "./rooms";
 import type { Room } from "../shared";
 import { ConfirmProvider, Icon, ToastProvider, useToast } from "./ui";
 
 const APP_TITLE = "강의 스태프 채팅";
+const ROOM_PATH = /^\/r\/([a-z0-9]{1,24})(\/manage)?\/?$/;
 
 /**
  * 주소창 경로.
- * "/" 방 목록, "/r/<방 id>" 채팅방, "/admin" 관리자 페이지
+ * "/" 방 목록, "/r/<방 id>" 채팅방, "/r/<방 id>/manage" 방 관리, "/admin" 전체 관리자 페이지
  */
 function usePath() {
 	const [path, setPath] = useState(location.pathname);
@@ -40,16 +42,21 @@ function App() {
 	const [notice, setNotice] = useState("");
 	const [path, navigate] = usePath();
 
-	const pathRoom = path.match(/^\/r\/([a-z0-9]{1,24})\/?$/)?.[1] ?? null;
+	const roomMatch = path.match(ROOM_PATH);
+	const pathRoom = roomMatch?.[1] ?? null;
+	const onManagePage = !!roomMatch?.[2];
 	const onAdminPage = path === "/admin";
-	// 지금 들어가 있는 방. 관리자 페이지를 보는 동안에도 연결을 유지하려고 따로 기억한다
-	const [activeRoom, setActiveRoom] = useState<string | null>(pathRoom);
+	// 지금 들어가 있는 방. 관리 화면을 보는 동안에도 채팅 연결을 유지하려고 따로 기억한다
+	const [activeRoom, setActiveRoom] = useState<string | null>(onManagePage ? null : pathRoom);
 	const [room, setRoom] = useState<Room | null>(null);
+	const [canEdit, setCanEdit] = useState(false);
 
 	useEffect(() => {
-		if (pathRoom) setActiveRoom(pathRoom);
+		// 방 관리 화면은 그 방에서 왔을 때만 채팅 연결을 이어 간다 (목록에서 바로 가면 입장하지 않음)
+		if (pathRoom && onManagePage) setActiveRoom((cur) => (cur === pathRoom ? cur : null));
+		else if (pathRoom) setActiveRoom(pathRoom);
 		else if (!onAdminPage) setActiveRoom(null);
-	}, [pathRoom, onAdminPage]);
+	}, [pathRoom, onManagePage, onAdminPage]);
 
 	const checkMe = useCallback(() => {
 		api<Me>("/api/me").then((r) => {
@@ -74,25 +81,29 @@ function App() {
 
 	const signedIn = me && me !== "offline" ? me : null;
 
-	// 관리자가 아니면 관리자 주소로 들어와도 방 목록으로. 모르는 주소도 방 목록으로
+	// 전체 관리자가 아니면 관리자 주소로 들어와도 방 목록으로. 모르는 주소도 방 목록으로
 	useEffect(() => {
 		if (!signedIn) return;
 		if (onAdminPage && !signedIn.admin) navigate("/", true);
 		else if (!onAdminPage && !pathRoom && path !== "/") navigate("/", true);
 	}, [signedIn, onAdminPage, pathRoom, path, navigate]);
 
-	// 방 정보(맨 위 바의 이름·로고) 불러오기
+	// 방 정보(맨 위 바의 이름·로고, 관리 권한) 불러오기
 	useEffect(() => {
+		setCanEdit(false);
 		if (!signedIn || !activeRoom) {
 			setRoom(null);
 			return;
 		}
 		let alive = true;
-		api<{ room: Room }>(`/api/rooms/${activeRoom}`).then((r) => {
+		api<{ room: Room; canEdit: boolean }>(`/api/rooms/${activeRoom}`).then((r) => {
 			if (!alive) return;
-			if (r.ok && r.room) setRoom(r.room);
-			else if (r.status === 404) {
+			if (r.ok && r.room) {
+				setRoom(r.room);
+				setCanEdit(!!r.canEdit);
+			} else if (r.status === 404) {
 				toast({ text: "방을 찾을 수 없어요. 삭제됐을 수 있어요.", tone: "error" });
+				setActiveRoom(null);
 				navigate("/", true);
 			}
 		});
@@ -103,8 +114,8 @@ function App() {
 
 	// 탭 제목: 방 안에서는 방 이름
 	useEffect(() => {
-		setBaseTitle(room && activeRoom && !onAdminPage ? `${room.title} · ${APP_TITLE}` : APP_TITLE);
-	}, [room, activeRoom, onAdminPage]);
+		setBaseTitle(room && pathRoom ? `${room.title} · ${APP_TITLE}` : APP_TITLE);
+	}, [room, pathRoom]);
 
 	const login = (m: Me) => {
 		setNotice("");
@@ -120,17 +131,41 @@ function App() {
 		[navigate],
 	);
 
+	/** 방이 사라졌을 때: 그 방을 보고 있었으면 방 목록으로 */
+	const leaveRoom = useCallback(
+		(id: string, message?: string) => {
+			setActiveRoom((cur) => (cur === id ? null : cur));
+			const m = location.pathname.match(ROOM_PATH);
+			if (m && m[1] === id) {
+				if (message) toast({ text: message, icon: <Icon.trash size={16} /> });
+				navigate("/", true);
+			}
+		},
+		[navigate, toast],
+	);
+	// 내가 방 관리 화면에서 지웠을 때는 "방이 삭제됐어요" 알림을 한 번만
+	const deletedByMe = useRef<string | null>(null);
+
 	const enterRoom = (r: Room) => {
 		setRoom(r);
 		navigate(`/r/${r.id}`);
 	};
-	const backToList = () => navigate("/");
 	const openAdmin = () => navigate("/admin");
-	const closeAdmin = () => navigate(activeRoom ? `/r/${activeRoom}` : "/");
 
 	const inRoom = !!signedIn && !!activeRoom;
-	const showRoom = inRoom && !onAdminPage;
+	const showChat = inRoom && !!pathRoom && !onManagePage;
 
+	const userMenu = signedIn && (
+		<UserMenu
+			user={signedIn.username}
+			admin={signedIn.admin}
+			onLogout={() => logout()}
+			onOpenAdmin={openAdmin}
+		/>
+	);
+
+	// 맨 위 흰 바는 모든 화면에. 방 이름·로고는 방 안에서만
+	let bar: React.ReactNode = <TopBar />;
 	let page: React.ReactNode;
 	if (me === undefined) {
 		page = (
@@ -155,11 +190,79 @@ function App() {
 	} else if (me === null) {
 		page = <LoginPage onLogin={login} notice={notice} />;
 	} else {
+		if (onAdminPage) {
+			bar = (
+				<TopBar
+					left={
+						<>
+							<BackButton
+								label="돌아가기"
+								onClick={() => navigate(activeRoom ? `/r/${activeRoom}` : "/")}
+							/>
+							<PageTitle icon={<Icon.shield size={16} />}>전체 관리자 페이지</PageTitle>
+						</>
+					}
+					right={userMenu}
+				/>
+			);
+		} else if (pathRoom && onManagePage) {
+			bar = (
+				<TopBar
+					left={
+						<>
+							<BackButton label="채팅방으로" onClick={() => navigate(`/r/${pathRoom}`)} />
+							<PageTitle icon={<Icon.settings size={16} />}>
+								방 관리{room && <span className="page-title-sub">{room.title}</span>}
+							</PageTitle>
+						</>
+					}
+					right={userMenu}
+				/>
+			);
+		} else if (pathRoom) {
+			bar = (
+				<TopBar
+					left={
+						<>
+							<BackButton label="방 목록" onClick={() => navigate("/")} />
+							<RoomBrand room={room} />
+						</>
+					}
+					right={
+						<>
+							{canEdit && (
+								<BarButton
+									icon={<Icon.settings size={15} />}
+									label="방 관리"
+									onClick={() => navigate(`/r/${pathRoom}/manage`)}
+								/>
+							)}
+							{userMenu}
+						</>
+					}
+				/>
+			);
+		} else {
+			bar = (
+				<TopBar
+					left={<PageTitle icon={<Icon.grid size={16} />}>채팅방</PageTitle>}
+					right={
+						<>
+							{me.admin && (
+								<BarButton icon={<Icon.shield size={15} />} label="전체 관리자 페이지" onClick={openAdmin} />
+							)}
+							{userMenu}
+						</>
+					}
+				/>
+			);
+		}
+
 		page = (
 			<>
-				{/* 관리자 페이지를 보는 동안에도 채팅 연결은 유지한다 (퇴장 알림이 뜨지 않게) */}
+				{/* 관리 화면을 보는 동안에도 채팅 연결은 유지한다 (퇴장 알림이 뜨지 않게) */}
 				{inRoom && (
-					<div className="view" hidden={!showRoom}>
+					<div className="view" hidden={!showChat}>
 						<ChatRoom
 							key={activeRoom}
 							roomId={activeRoom}
@@ -168,40 +271,62 @@ function App() {
 							onLogout={logout}
 							onRoomChange={setRoom}
 							onRoomGone={() => {
-								toast({ text: "방이 삭제되어 방 목록으로 돌아왔어요.", icon: <Icon.trash size={16} /> });
-								setActiveRoom(null);
-								navigate("/", true);
+								const mine = deletedByMe.current === activeRoom;
+								deletedByMe.current = null;
+								leaveRoom(activeRoom, mine ? undefined : "방이 삭제되어 방 목록으로 돌아왔어요.");
+							}}
+						/>
+					</div>
+				)}
+				{pathRoom && onManagePage && (
+					<div className="view scroll">
+						<RoomManagePage
+							key={pathRoom}
+							roomId={pathRoom}
+							onRoomChange={setRoom}
+							onGone={(message, missing) => {
+								toast({ text: message, tone: "error" });
+								navigate(missing ? "/" : `/r/${pathRoom}`, true);
+							}}
+							onDeleted={(r) => {
+								deletedByMe.current = r.id;
+								toast({ text: `‘${r.title}’ 방을 삭제했어요.`, icon: <Icon.trash size={16} /> });
+								leaveRoom(r.id);
 							}}
 						/>
 					</div>
 				)}
 				{onAdminPage && me.admin && (
-					<div className="view">
-						<AdminPage me={me.username} onBack={closeAdmin} />
+					<div className="view scroll">
+						<AdminPage
+							me={me.username}
+							onEnterRoom={enterRoom}
+							onManageRoom={(r) => navigate(`/r/${r.id}/manage`)}
+							onRoomDeleted={(id) => {
+								deletedByMe.current = id;
+								setActiveRoom((cur) => (cur === id ? null : cur));
+							}}
+						/>
 					</div>
 				)}
-				{!inRoom && !onAdminPage && (
+				{!pathRoom && !onAdminPage && (
 					<div className="view scroll">
-						<RoomListPage me={me} onEnter={enterRoom} onOpenAdmin={openAdmin} onLogout={logout} />
+						<RoomListPage
+							me={me}
+							onEnter={enterRoom}
+							onManage={(r) => navigate(`/r/${r.id}/manage`)}
+							onLogout={logout}
+						/>
 					</div>
 				)}
 			</>
 		);
 	}
 
-	// 맨 위 바는 방 안에서만 (로그인·방 목록·관리자 페이지에서는 숨김)
 	const centered = !signedIn; // 로그인 화면, 확인 중, 연결 안 됨
 	return (
 		<div className="shell">
-			{showRoom && signedIn && (
-				<RoomBar
-					room={room}
-					me={signedIn}
-					onBack={backToList}
-					onOpenAdmin={openAdmin}
-					onLogout={() => logout()}
-				/>
-			)}
+			{bar}
 			<main className={centered ? "stage stage-auth" : "stage"}>
 				{/* 위쪽 보라색 오로라 배경 */}
 				<div className="aurora" aria-hidden="true">

@@ -35,6 +35,12 @@ export type RoomSummary = Room & {
 	canEdit: boolean;
 };
 
+/** 방 관리 화면에 보여 주는 숫자 */
+export type RoomStats = { messages: number; images: number; pinned: number; online: string[] };
+
+/** 전체 관리자 페이지의 방 목록 */
+export type AdminRoom = Room & RoomStats;
+
 /** 클라이언트 → 채팅방 */
 export type ClientMessage =
 	| {
@@ -61,7 +67,8 @@ export type Message =
 			/** 더 오래된 메시지가 있는지 */
 			hasMore: boolean;
 			/** 접속한 본인 정보. admin이면 모든 메시지를 삭제할 수 있다 */
-			me: { name: string; admin: boolean };
+			/** manager: 이 방의 방 관리자(방을 만든 사람)이거나 전체 관리자. 모든 메시지를 지울 수 있다 */
+			me: { name: string; admin: boolean; manager: boolean };
 	  }
 	| {
 			type: "history";

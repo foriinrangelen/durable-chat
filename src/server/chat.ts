@@ -15,6 +15,7 @@ import {
 	MAX_MESSAGE_LENGTH,
 	type Message,
 	type Room,
+	type RoomStats,
 	SEARCH_LIMIT,
 } from "../shared";
 import { isAdmin } from "./admin";
@@ -25,8 +26,10 @@ export const USER_HEADER = "x-chat-user";
 /** 로그인 세션 id(토큰 해시)와 만료 시각. 로그아웃·만료 때 그 연결만 끊으려고 넘긴다 */
 export const SESSION_HEADER = "x-chat-session";
 export const EXPIRES_HEADER = "x-chat-expires";
+/** "1"이면 이 방의 방 관리자(만든 사람)나 전체 관리자 */
+export const MANAGER_HEADER = "x-chat-manager";
 
-type ConnState = { name: string; session: string; exp: number };
+type ConnState = { name: string; session: string; exp: number; manager: boolean };
 
 export type KickOptions = {
 	/** 이 사람의 연결을 모두 */
@@ -122,6 +125,7 @@ export class Chat extends Server<Env> {
 			name,
 			session: ctx.request.headers.get(SESSION_HEADER) ?? "",
 			exp: Number(ctx.request.headers.get(EXPIRES_HEADER)) || Date.now() + 86_400_000,
+			manager: ctx.request.headers.get(MANAGER_HEADER) === "1",
 		});
 
 		this.send(connection, {
@@ -129,7 +133,7 @@ export class Chat extends Server<Env> {
 			messages: this.messages,
 			pinned: this.pinnedList(),
 			hasMore: this.hasOlderThan(this.messages[0]?.createdAt),
-			me: { name, admin: this.isAdmin(name) },
+			me: { name, admin: this.isAdmin(name), manager: connection.state!.manager },
 		});
 		// 같은 사람이 탭을 여러 개 열었으면 처음 한 번만 알린다
 		if (this.connectionCount(name, connection.id) === 0) {
@@ -234,6 +238,17 @@ export class Chat extends Server<Env> {
 		await this.ctx.storage.deleteAll();
 		this.messages = [];
 		return images;
+	}
+
+	/** 방 관리 화면의 숫자 */
+	stats(): RoomStats {
+		const one = (q: string) => this.ctx.storage.sql.exec<{ n: number }>(q).one().n;
+		return {
+			messages: one(`SELECT COUNT(*) AS n FROM messages`),
+			images: one(`SELECT COUNT(*) AS n FROM messages WHERE image IS NOT NULL`),
+			pinned: one(`SELECT COUNT(*) AS n FROM messages WHERE pinned_at IS NOT NULL`),
+			online: this.onlineUsers(),
+		};
 	}
 
 	/** 지금 접속해 있는 사람 */
@@ -408,10 +423,11 @@ export class Chat extends Server<Env> {
 			.toArray()[0];
 	}
 
-	deleteMessage(connection: Connection, user: string, id: string) {
+	deleteMessage(connection: Connection<ConnState>, user: string, id: string) {
 		const row = this.findMessage(id);
 		if (!row) return;
-		if (row.user !== user && !this.isAdmin(user)) {
+		// 남의 메시지는 방 관리자와 전체 관리자만
+		if (row.user !== user && !connection.state?.manager) {
 			return this.send(connection, {
 				type: "error",
 				error: "본인이 보낸 메시지만 삭제할 수 있습니다.",

@@ -14,15 +14,18 @@ import {
 } from "./notify";
 import { Icon, Menu, Modal, Segmented, useToast } from "./ui";
 
-/** 오른쪽 위 내 아이디 메뉴: 알림 설정, 비밀번호 변경, 로그아웃 */
+/** 오른쪽 위 내 아이디 메뉴: (전체 관리자 페이지), 알림 설정, 비밀번호 변경, 로그아웃 */
 export function UserMenu({
 	user,
 	admin,
 	onLogout,
+	onOpenAdmin,
 }: {
 	user: string;
 	admin: boolean;
 	onLogout: () => void;
+	/** 전체 관리자에게만 메뉴 항목이 보인다 */
+	onOpenAdmin?: () => void;
 }) {
 	const [open, setOpen] = useState<"notify" | "password" | null>(null);
 	const [notify, setNotify] = useState<NotifySettings>(loadNotifySettings);
@@ -67,6 +70,7 @@ export function UserMenu({
 							<b>{user}</b>
 							{admin ? "관리자" : "스태프"}
 						</div>
+						{admin && onOpenAdmin && item(<Icon.shield size={16} />, "전체 관리자 페이지", onOpenAdmin, close)}
 						{item(<Icon.bell size={16} />, "알림 설정", () => setOpen("notify"), close)}
 						{item(<Icon.key size={16} />, "비밀번호 변경", () => setOpen("password"), close)}
 						{item(<Icon.logout size={16} />, "로그아웃", logout, close)}
@@ -88,12 +92,20 @@ export function UserMenu({
 	);
 }
 
-/** 관리자만 보이는 "관리자 페이지" 버튼 */
-export function AdminButton({ onClick }: { onClick: () => void }) {
+/** 맨 위 바 오른쪽 버튼 (좁은 화면에서는 아이콘만) */
+export function BarButton({
+	icon,
+	label,
+	onClick,
+}: {
+	icon: React.ReactNode;
+	label: string;
+	onClick: () => void;
+}) {
 	return (
-		<button type="button" className="btn secondary sm pill admin-btn" onClick={onClick} title="관리자 페이지">
-			<Icon.shield size={15} />
-			<span className="admin-btn-label">관리자 페이지</span>
+		<button type="button" className="btn secondary sm pill bar-btn" onClick={onClick} title={label}>
+			{icon}
+			<span className="bar-btn-label">{label}</span>
 		</button>
 	);
 }

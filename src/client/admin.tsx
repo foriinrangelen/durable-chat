@@ -1,12 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AdminUser } from "../shared";
+import type { AdminRoom, AdminUser, Room } from "../shared";
 import { api } from "./api";
 import { formatDateTime } from "./format";
-import { Empty, Icon, Modal, useConfirm, useToast } from "./ui";
+import { RoomLogo } from "./rooms";
+import { Empty, Icon, Modal, Segmented, useConfirm, useToast } from "./ui";
 
-/** 관리자 페이지: 계정 목록, 비밀번호 초기화, 잠금 해제, 계정 삭제 */
-export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
+type AdminPageProps = {
+	me: string;
+	onEnterRoom: (room: Room) => void;
+	onManageRoom: (room: Room) => void;
+	onRoomDeleted: (id: string) => void;
+};
+
+/** 전체 관리자 페이지 (ADMIN_USERS에 적힌 사람만): 계정 관리와 모든 방 관리 */
+export function AdminPage(props: AdminPageProps) {
+	const [tab, setTab] = useState<"users" | "rooms">("users");
+	const [reload, setReload] = useState(0);
+	return (
+		<section className="admin-page card" aria-label="전체 관리자 페이지">
+			<div className="admin-head">
+				<Segmented
+					label="관리할 것"
+					value={tab}
+					onChange={setTab}
+					options={[
+						{ value: "users", label: "계정" },
+						{ value: "rooms", label: "방" },
+					]}
+				/>
+				<button
+					type="button"
+					className="icon-btn"
+					aria-label="새로고침"
+					title="새로고침"
+					onClick={() => setReload((n) => n + 1)}
+				>
+					<Icon.refresh size={17} />
+				</button>
+			</div>
+			{tab === "users" ? <UsersTab me={props.me} reload={reload} /> : <RoomsTab {...props} reload={reload} />}
+		</section>
+	);
+}
+
+/** 계정 목록, 비밀번호 초기화, 잠금 해제, 계정 삭제 */
+function UsersTab({ me, reload }: { me: string; reload: number }) {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const [users, setUsers] = useState<AdminUser[] | null>(null);
@@ -27,7 +66,7 @@ export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
 
 	useEffect(() => {
 		load();
-	}, [load]);
+	}, [load, reload]);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -89,29 +128,7 @@ export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
 	};
 
 	return (
-		<section className="admin-page card" aria-labelledby="admin-title">
-			<div className="admin-head">
-				<button type="button" className="btn secondary sm pill" onClick={onBack}>
-					<Icon.arrowLeft size={15} />
-					돌아가기
-				</button>
-				<h1 className="admin-title" id="admin-title">
-					<span className="title-icon shield">
-						<Icon.shield size={16} />
-					</span>
-					관리자 페이지
-				</h1>
-				<button
-					type="button"
-					className="icon-btn"
-					aria-label="새로고침"
-					title="새로고침"
-					onClick={load}
-				>
-					<Icon.refresh size={17} />
-				</button>
-			</div>
-
+		<>
 			<div className="admin-body">
 				<div className="stats">
 					<div className="stat">
@@ -244,7 +261,164 @@ export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
 			</div>
 
 			{issued && <IssuedPassword {...issued} onClose={() => setIssued(null)} />}
-		</section>
+		</>
+	);
+}
+
+/** 모든 방: 들어가기, 방 관리, 삭제 */
+function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPageProps & { reload: number }) {
+	const toast = useToast();
+	const confirm = useConfirm();
+	const [rooms, setRooms] = useState<AdminRoom[] | null>(null);
+	const [loadError, setLoadError] = useState("");
+	const [query, setQuery] = useState("");
+	const [busy, setBusy] = useState<string | null>(null);
+
+	const load = useCallback(async () => {
+		const r = await api<{ rooms: AdminRoom[] }>("/api/admin/rooms");
+		if (r.ok && r.rooms) {
+			setRooms(r.rooms);
+			setLoadError("");
+		} else setLoadError(r.error ?? "방 목록을 불러오지 못했습니다.");
+	}, []);
+
+	useEffect(() => {
+		load();
+	}, [load, reload]);
+
+	const filtered = useMemo(() => {
+		const q = query.trim().toLowerCase();
+		return (rooms ?? []).filter(
+			(r) => !q || r.title.toLowerCase().includes(q) || (r.owner ?? "").toLowerCase().includes(q),
+		);
+	}, [rooms, query]);
+
+	const stats = useMemo(() => {
+		const list = rooms ?? [];
+		return {
+			total: list.length,
+			online: new Set(list.flatMap((r) => r.online.map((n) => n.toLowerCase()))).size,
+			messages: list.reduce((n, r) => n + r.messages, 0),
+		};
+	}, [rooms]);
+
+	const remove = async (room: AdminRoom) => {
+		const ok = await confirm({
+			title: `‘${room.title}’ 방을 삭제할까요?`,
+			body: `메시지 ${room.messages}개와 사진이 모두 지워지고 되돌릴 수 없습니다. 지금 방에 있는 사람은 방 목록으로 돌아갑니다.`,
+			okText: "삭제",
+			danger: true,
+		});
+		if (!ok) return;
+		setBusy(room.id);
+		const r = await api(`/api/rooms/${room.id}/delete`, {});
+		setBusy(null);
+		if (!r.ok) return toast({ text: r.error ?? "삭제하지 못했습니다.", tone: "error" });
+		onRoomDeleted(room.id);
+		toast({ text: `‘${room.title}’ 방을 삭제했어요.`, icon: <Icon.trash size={16} /> });
+		load();
+	};
+
+	return (
+		<div className="admin-body">
+			<div className="stats">
+				<div className="stat">
+					<span className="stat-label">전체 방</span>
+					<span className="stat-value">{stats.total}</span>
+				</div>
+				<div className="stat">
+					<span className="stat-label">지금 접속 (중복 제외)</span>
+					<span className="stat-value green">{stats.online}</span>
+				</div>
+				<div className="stat">
+					<span className="stat-label">전체 메시지</span>
+					<span className="stat-value">{stats.messages}</span>
+				</div>
+			</div>
+
+			<div className="admin-toolbar">
+				<h2 className="panel-title">방</h2>
+				<div className="search-box">
+					<Icon.search size={16} />
+					<input
+						className="search-input"
+						value={query}
+						onChange={(e) => setQuery(e.target.value)}
+						placeholder="방 이름, 만든 사람 검색"
+						aria-label="방 검색"
+					/>
+				</div>
+			</div>
+
+			{loadError && (
+				<p className="notice error" role="alert">
+					<Icon.alert size={16} />
+					{loadError}
+				</p>
+			)}
+
+			{rooms === null && !loadError ? (
+				<div className="center pad">
+					<span className="spinner dark" aria-label="불러오는 중" />
+				</div>
+			) : filtered.length === 0 ? (
+				<Empty icon={<Icon.grid size={20} />}>{query ? "검색한 방이 없습니다." : "방이 없습니다."}</Empty>
+			) : (
+				<div className="user-table" role="table" aria-label="방 목록">
+					<div className="user-row room-admin-row head" role="row">
+						<span role="columnheader">방</span>
+						<span role="columnheader">만든 사람</span>
+						<span role="columnheader">메시지</span>
+						<span role="columnheader">접속</span>
+						<span role="columnheader" className="actions-col">
+							관리
+						</span>
+					</div>
+					{filtered.map((r) => (
+						<div className="user-row room-admin-row" role="row" key={r.id}>
+							<span role="cell" className="user-cell">
+								<RoomLogo room={r} />
+								<span className="room-info">
+									<b className="room-name">{r.title}</b>
+									<span className="room-meta">{formatDateTime(r.createdAt)}</span>
+								</span>
+							</span>
+							<span role="cell" className="cell" data-label="만든 사람">
+								{r.owner ?? "기본 방"}
+							</span>
+							<span role="cell" className="cell" data-label="메시지">
+								{r.messages}개 · 사진 {r.images}
+							</span>
+							<span role="cell" className="cell" data-label="접속" title={r.online.join(", ")}>
+								<span className="online-count">
+									<span className={r.online.length ? "online-dot on" : "online-dot"} />
+									{r.online.length}명
+								</span>
+							</span>
+							<span role="cell" className="actions-col row-actions">
+								<button type="button" className="btn secondary sm" onClick={() => onEnterRoom(r)}>
+									<Icon.message size={14} />
+									들어가기
+								</button>
+								<button type="button" className="btn secondary sm" onClick={() => onManageRoom(r)}>
+									<Icon.settings size={14} />
+									방 관리
+								</button>
+								<button
+									type="button"
+									className="btn danger-outline sm"
+									disabled={busy === r.id}
+									onClick={() => remove(r)}
+								>
+									<Icon.trash size={14} />
+									삭제
+								</button>
+							</span>
+						</div>
+					))}
+				</div>
+			)}
+		</div>
 	);
 }
 

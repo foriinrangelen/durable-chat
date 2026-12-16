@@ -149,3 +149,67 @@ describe("방 안", () => {
 		expect((await listRooms(admin)).find((r) => r.id === room.id)?.owner).toBeNull();
 	});
 });
+
+describe("방 관리자와 전체 관리자", () => {
+	it("방을 만든 사람은 그 방에서만 남의 메시지를 지울 수 있다", async () => {
+		const owner = await signup("mod_owner");
+		const staff = await signup("mod_staff");
+		const room = await createRoom(owner, "관리자 확인");
+
+		const staffConn = await connect(staff, room.id);
+		staffConn.send({ type: "add", id: "staff-msg", content: "지워질 메시지" });
+		await staffConn.next("add", (m) => m.message.id === "staff-msg");
+
+		const ownerConn = await connect(owner, room.id);
+		expect((await ownerConn.next("all")).me).toEqual({ name: "mod_owner", admin: false, manager: true });
+		ownerConn.send({ type: "delete", id: "staff-msg" });
+		expect((await staffConn.next("delete")).id).toBe("staff-msg");
+
+		// 기본 방(main)에서는 방 관리자가 아니라서 남의 메시지를 못 지운다
+		const mainStaff = await connect(staff, "main");
+		mainStaff.send({ type: "add", id: "main-staff-msg", content: "기본 방 메시지" });
+		await mainStaff.next("add", (m) => m.message.id === "main-staff-msg");
+		const mainOwner = await connect(owner, "main");
+		expect((await mainOwner.next("all")).me.manager).toBe(false);
+		mainOwner.send({ type: "delete", id: "main-staff-msg" });
+		expect((await mainOwner.next("error")).error).toContain("본인이 보낸 메시지만");
+
+		// 다른 사람도 이 방에서 남의 메시지는 못 지운다
+		ownerConn.send({ type: "add", id: "owner-msg", content: "주인 메시지" });
+		await staffConn.next("add", (m) => m.message.id === "owner-msg");
+		staffConn.send({ type: "delete", id: "owner-msg" });
+		expect((await staffConn.next("error")).error).toContain("본인이 보낸 메시지만");
+		for (const c of [staffConn, ownerConn, mainStaff, mainOwner]) c.close();
+	});
+
+	it("방 관리 화면은 만든 사람과 전체 관리자만 볼 수 있다", async () => {
+		const owner = await signup("manage_owner");
+		const other = await signup("manage_other");
+		const admin = await account("admin");
+		const room = await createRoom(owner, "관리 화면");
+		const conn = await connect(owner, room.id);
+		conn.send({ type: "add", id: "count-me", content: "하나" });
+		await conn.next("add", (m) => m.message.id === "count-me");
+
+		const res = await call(`/api/rooms/${room.id}/manage`, { cookie: owner });
+		expect(res.status).toBe(200);
+		const { stats } = await res.json<{ stats: { messages: number; online: string[] } }>();
+		expect(stats.messages).toBe(1);
+		expect(stats.online).toEqual(["manage_owner"]);
+
+		expect((await call(`/api/rooms/${room.id}/manage`, { cookie: other })).status).toBe(403);
+		expect((await call(`/api/rooms/${room.id}/manage`, { cookie: admin })).status).toBe(200);
+		conn.close();
+	});
+
+	it("전체 관리자 페이지의 방 목록은 관리자만", async () => {
+		const staff = await signup("rooms_staff");
+		const admin = await account("admin");
+		expect((await call("/api/admin/rooms", { cookie: staff })).status).toBe(403);
+		const res = await call("/api/admin/rooms", { cookie: admin });
+		expect(res.status).toBe(200);
+		const { rooms } = await res.json<{ rooms: { id: string; messages: number }[] }>();
+		expect(rooms.some((r) => r.id === "main")).toBe(true);
+		expect(rooms.every((r) => typeof r.messages === "number")).toBe(true);
+	});
+});

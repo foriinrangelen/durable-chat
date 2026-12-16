@@ -25,7 +25,7 @@ describe("채팅방 연결", () => {
 	it("들어오면 최근 메시지·고정과 내 정보를 받는다", async () => {
 		const a = await connect(await signup("room_a"));
 		const all = await a.next("all");
-		expect(all.me).toEqual({ name: "room_a", admin: false });
+		expect(all.me).toEqual({ name: "room_a", admin: false, manager: false });
 		expect(Array.isArray(all.messages)).toBe(true);
 		a.close();
 	});

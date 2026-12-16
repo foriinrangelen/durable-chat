@@ -1,6 +1,7 @@
 import { getServerByName, routePartykitRequest } from "partyserver";
 
 import {
+	type AdminRoom,
 	type AdminUser,
 	CLOSE,
 	IMAGE_KEY_RE,
@@ -13,7 +14,7 @@ import {
 } from "../shared";
 import { isAdmin } from "./admin";
 import { type AuthResult, LIMITS, lockedMessage, type Session, SESSION_MAX_AGE_SEC } from "./auth";
-import { EXPIRES_HEADER, type KickOptions, SESSION_HEADER, USER_HEADER } from "./chat";
+import { EXPIRES_HEADER, type KickOptions, MANAGER_HEADER, SESSION_HEADER, USER_HEADER } from "./chat";
 
 export { Auth } from "./auth";
 export { Chat } from "./chat";
@@ -150,6 +151,14 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 			online: onlineSet.has(u.username.toLowerCase()),
 		}));
 		return json({ users: list });
+	}
+
+	// 모든 방과 방마다 메시지·접속 수
+	if (action === "rooms" && request.method === "GET") {
+		const rooms = await auth.listRooms();
+		const stats = await Promise.all(rooms.map(async (r) => (await chatRoom(env, r.id)).stats()));
+		const list: AdminRoom[] = rooms.map((r, i) => ({ ...r, ...stats[i] }));
+		return json({ rooms: list });
 	}
 
 	if (request.method !== "POST") return error("Not found", 404);
@@ -304,6 +313,11 @@ async function handleRooms(request: Request, env: Env, session: Session, rest: s
 		return error("방을 만든 사람과 관리자만 바꿀 수 있습니다.", 403);
 	}
 
+	// 방 관리 화면
+	if (action === "manage" && request.method === "GET") {
+		return json({ room, stats: await (await chatRoom(env, room.id)).stats() });
+	}
+
 	// 고치기
 	if (!action && request.method === "POST") {
 		const input = await readRoomInput(request, env, user, room);
@@ -415,15 +429,15 @@ export default {
 			if (!session) return new Response("Unauthorized", { status: 401 });
 			// 방 목록에 있는 방만 연결
 			const roomId = pathname.match(/^\/parties\/chat\/([^/]+)$/)?.[1] ?? "";
-			if (!ROOM_ID_RE.test(roomId) || !(await authStub(env).getRoom(roomId))) {
-				return new Response("Not found", { status: 404 });
-			}
+			const room = ROOM_ID_RE.test(roomId) ? await authStub(env).getRoom(roomId) : null;
+			if (!room) return new Response("Not found", { status: 404 });
 
 			// 클라이언트가 보낸 헤더는 무시하고 서버가 확인한 값으로 덮어쓴다
 			const authed = new Request(request);
 			authed.headers.set(USER_HEADER, session.username);
 			authed.headers.set(SESSION_HEADER, session.sessionId);
 			authed.headers.set(EXPIRES_HEADER, String(session.expiresAt));
+			authed.headers.set(MANAGER_HEADER, canEditRoom(env, room, session.username) ? "1" : "0");
 			return (
 				(await routePartykitRequest(authed, { ...env })) ??
 				new Response("Not found", { status: 404 })
