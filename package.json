@@ -32,6 +32,7 @@
 		"cf-typegen": "wrangler types ./src/server/worker-configuration.d.ts",
 		"check": "tsc --project src/client && tsc --project src/server && wrangler deploy --dry-run",
 		"deploy": "wrangler deploy",
-		"dev": "wrangler dev --ip 0.0.0.0"
+		"dev": "wrangler dev --ip 0.0.0.0",
+		"dev:test": "wrangler dev --port 8788 --persist-to .wrangler/test-state"
 	}
 }

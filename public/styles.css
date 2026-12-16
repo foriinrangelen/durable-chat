@@ -1394,6 +1394,39 @@ b {
 	padding: 0 18px;
 }
 
+/* 연결 끊김 안내 */
+.conn-banner {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	flex-shrink: 0;
+	padding: 10px 16px;
+	background: var(--amber-50);
+	border-bottom: 1px solid #fbe3b1;
+	color: var(--amber-700);
+	font-size: 13.5px;
+	font-weight: 700;
+}
+
+.spinner.small {
+	width: 14px;
+	height: 14px;
+	border-width: 2px;
+	border-color: rgba(154, 98, 0, 0.25);
+	border-top-color: var(--amber-700);
+}
+
+/* 맨 위: 이전 대화 불러오기 / 처음 */
+.history-edge {
+	display: flex;
+	justify-content: center;
+	padding: 4px 0 18px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--gray-400);
+}
+
 /* 말풍선 */
 .msg {
 	display: flex;

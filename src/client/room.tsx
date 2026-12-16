@@ -1,5 +1,5 @@
 import { usePartySocket } from "partysocket/react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 
 import {
@@ -52,8 +52,31 @@ export function ChatRoom({
 	const [memoFilter, setMemoFilterState] = useState<MemoFilter>(
 		() => (localStorage.getItem(FILTER_KEY) as MemoFilter) || "all",
 	);
+	const [hasMore, setHasMore] = useState(false); // 더 오래된 메시지가 있는지
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	const [online, setOnline] = useState(navigator.onLine);
 	const listRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const everConnected = useRef(false); // 한 번이라도 연결됐었는지 (끊김 안내용)
+	const keepScroll = useRef<number | null>(null); // 위에 메시지를 붙일 때 보던 위치 유지
+	const pendingJump = useRef<string | null>(null); // 불러온 뒤 이동할 메시지
+	// 소켓 이벤트 안에서 최신 값을 읽으려고
+	const messagesRef = useRef(messages);
+	messagesRef.current = messages;
+	const hasMoreRef = useRef(hasMore);
+	hasMoreRef.current = hasMore;
+	const loadingOlderRef = useRef(false);
+
+	useEffect(() => {
+		const on = () => setOnline(true);
+		const off = () => setOnline(false);
+		window.addEventListener("online", on);
+		window.addEventListener("offline", off);
+		return () => {
+			window.removeEventListener("online", on);
+			window.removeEventListener("offline", off);
+		};
+	}, []);
 
 	const setMemoFilter = (f: MemoFilter) => {
 		localStorage.setItem(FILTER_KEY, f);
@@ -63,7 +86,11 @@ export function ChatRoom({
 	const socket = usePartySocket({
 		party: "chat",
 		room: ROOM,
-		onOpen: () => setConnected(true),
+		onOpen: () => {
+			if (everConnected.current) toast({ text: "다시 연결됐어요.", icon: <Icon.check size={16} /> });
+			everConnected.current = true;
+			setConnected(true);
+		},
 		onClose: async (evt) => {
 			setConnected(false);
 			// 서버가 일부러 끊은 경우: 로그아웃, 만료, 계정 삭제, 비밀번호 변경
@@ -83,13 +110,38 @@ export function ChatRoom({
 		onMessage(evt) {
 			const msg = JSON.parse(evt.data as string) as Message;
 			switch (msg.type) {
-				case "all":
-					setMessages(msg.messages);
+				case "all": {
+					// 다시 연결됐을 때: 위로 스크롤해 불러온 이전 메시지는 남긴다
+					const first = msg.messages[0]?.createdAt;
+					const older =
+						first === undefined
+							? []
+							: messagesRef.current.filter((m) => m.role === "user" && m.createdAt < first);
+					setMessages([...older, ...msg.messages]);
+					setHasMore(older.length ? hasMoreRef.current : msg.hasMore);
 					setPinned(msg.pinned);
 					setMemos(msg.memos);
 					setIsAdmin(msg.me.admin);
 					setLoaded(true);
 					break;
+				}
+				case "history": {
+					loadingOlderRef.current = false;
+					setLoadingOlder(false);
+					if (msg.notFound) {
+						pendingJump.current = null;
+						toast({ text: "메시지를 찾을 수 없습니다. 삭제됐을 수 있어요.", tone: "error" });
+						break;
+					}
+					const el = listRef.current;
+					if (el) keepScroll.current = el.scrollHeight - el.scrollTop;
+					setMessages((prev) => {
+						const ids = new Set(prev.map((m) => m.id));
+						return [...msg.messages.filter((m) => !ids.has(m.id)), ...prev];
+					});
+					setHasMore(msg.hasMore);
+					break;
+				}
 				case "add":
 					setMessages((prev) =>
 						prev.some((m) => m.id === msg.message.id) ? prev : [...prev, msg.message],
@@ -119,28 +171,62 @@ export function ChatRoom({
 
 	const send = (msg: ClientMessage) => socket.send(JSON.stringify(msg));
 
-	// 맨 아래를 보고 있을 때만 새 메시지에 맞춰 내려간다 (위로 올려 읽는 중이면 그대로)
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const el = listRef.current;
-		if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+		if (!el) return;
+		if (keepScroll.current !== null) {
+			// 위에 이전 메시지를 붙였으면 보던 자리 그대로
+			el.scrollTop = el.scrollHeight - keepScroll.current;
+			keepScroll.current = null;
+		} else if (stickToBottom.current) {
+			// 맨 아래를 보고 있을 때만 새 메시지에 맞춰 내려간다 (위로 올려 읽는 중이면 그대로)
+			el.scrollTop = el.scrollHeight;
+		}
+		const target = pendingJump.current;
+		if (target && document.getElementById(`msg-${target}`)) {
+			pendingJump.current = null;
+			highlight(target);
+		}
 	}, [messages]);
+
+	/** 이전 메시지 불러오기. untilId가 있으면 그 메시지까지 */
+	const requestOlder = (untilId?: string) => {
+		if (loadingOlderRef.current) return;
+		const oldest = messagesRef.current.find((m) => m.role === "user");
+		loadingOlderRef.current = true;
+		setLoadingOlder(true);
+		send({ type: "history", before: oldest?.createdAt ?? Date.now(), untilId });
+	};
 
 	const onScroll = () => {
 		const el = listRef.current!;
 		stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+		if (el.scrollTop < 80 && hasMoreRef.current) requestOlder();
 	};
 
-	const jumpTo = (id: string) => {
-		setSheet(null);
+	const highlight = (id: string) => {
 		const el = document.getElementById(`msg-${id}`);
-		if (!el) {
-			toast({ text: "오래된 메시지라 채팅창에는 표시되지 않습니다." });
-			return;
-		}
+		if (!el) return;
 		el.scrollIntoView({ block: "center", behavior: "smooth" });
 		el.classList.remove("flash");
 		void el.offsetWidth; // 애니메이션 다시 시작
 		el.classList.add("flash");
+	};
+
+	const jumpTo = (id: string) => {
+		setSheet(null);
+		if (document.getElementById(`msg-${id}`)) {
+			highlight(id);
+			return;
+		}
+		if (!hasMoreRef.current) {
+			toast({ text: "메시지를 찾을 수 없습니다. 삭제됐을 수 있어요.", tone: "error" });
+			return;
+		}
+		// 채팅창에 아직 없는 오래된 메시지: 그 메시지까지 불러온 뒤 이동
+		pendingJump.current = id;
+		stickToBottom.current = false;
+		requestOlder(id);
 	};
 
 	/** 고정/해제 + "되돌리기" 알림 */
@@ -308,8 +394,32 @@ export function ChatRoom({
 				)}
 
 				<section className="chat-card card" aria-label="채팅">
+					{!connected && everConnected.current && (
+						<div className="conn-banner" role="status">
+							{online ? <span className="spinner small" /> : <Icon.wifiOff size={16} />}
+							{online
+								? "연결이 끊겼어요. 다시 연결하는 중..."
+								: "인터넷 연결이 끊겼어요. 연결되면 자동으로 이어집니다."}
+						</div>
+					)}
 					<div className="messages" ref={listRef} onScroll={onScroll}>
-						{messages.length === 0 && (
+						{loaded && messages.some((m) => m.role === "user") && (
+							<div className="history-edge">
+								{hasMore ? (
+									<button
+										type="button"
+										className="btn secondary sm pill"
+										disabled={loadingOlder}
+										onClick={() => requestOlder()}
+									>
+										{loadingOlder ? "불러오는 중..." : "이전 대화 더 보기"}
+									</button>
+								) : (
+									<span>대화의 처음입니다</span>
+								)}
+							</div>
+						)}
+						{loaded && messages.length === 0 && (
 							<Empty icon={<Icon.message size={20} />}>첫 메시지를 보내 보세요.</Empty>
 						)}
 						{messages.map((m, i) => (

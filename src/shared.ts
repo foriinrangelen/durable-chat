@@ -28,6 +28,8 @@ export type ClientMessage =
 	| { type: "add"; id: string; content: string }
 	| { type: "delete"; id: string }
 	| { type: "pin"; id: string; pinned: boolean }
+	/** before보다 오래된 메시지. untilId가 있으면 그 메시지까지 한 번에 */
+	| { type: "history"; before: number; untilId?: string }
 	| {
 			type: "memo-save";
 			id?: string;
@@ -45,8 +47,18 @@ export type Message =
 			messages: ChatMessage[];
 			pinned: ChatMessage[];
 			memos: Memo[];
+			/** 더 오래된 메시지가 있는지 */
+			hasMore: boolean;
 			/** 접속한 본인 정보. admin이면 모든 메시지/메모를 삭제할 수 있다 */
 			me: { name: string; admin: boolean };
+	  }
+	| {
+			type: "history";
+			messages: ChatMessage[];
+			hasMore: boolean;
+			/** 요청한 untilId (못 찾았으면 notFound) */
+			untilId?: string;
+			notFound?: boolean;
 	  }
 	| { type: "update"; message: ChatMessage }
 	| { type: "delete"; id: string }
@@ -63,6 +75,8 @@ export const PASSWORD_MIN = 4;
 export const MAX_MESSAGE_LENGTH = 500;
 export const MAX_PROBLEM_LENGTH = 1000;
 export const MAX_SOLUTION_LENGTH = 2000;
+/** 위로 스크롤할 때 한 번에 불러오는 이전 메시지 수 */
+export const HISTORY_PAGE = 50;
 
 /** 관리자 페이지의 계정 한 줄 */
 export type AdminUser = {

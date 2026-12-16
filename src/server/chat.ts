@@ -9,6 +9,7 @@ import {
 	type ChatMessage,
 	CLOSE,
 	type ClientMessage,
+	HISTORY_PAGE,
 	MAX_MESSAGE_LENGTH,
 	MAX_PROBLEM_LENGTH,
 	MAX_SOLUTION_LENGTH,
@@ -125,6 +126,7 @@ export class Chat extends Server<Env> {
 			messages: this.messages,
 			pinned: this.pinnedList(),
 			memos: this.memoList(),
+			hasMore: this.hasOlderThan(this.messages[0]?.createdAt),
 			me: { name, admin: this.isAdmin(name) },
 		});
 		// 같은 사람이 탭을 여러 개 열었으면 처음 한 번만 알린다
@@ -248,6 +250,8 @@ export class Chat extends Server<Env> {
 				return this.deleteMessage(connection, user, msg.id);
 			case "pin":
 				return this.pinMessage(user, msg.id, msg.pinned);
+			case "history":
+				return this.sendHistory(connection, msg.before, msg.untilId);
 			case "memo-save":
 				return this.saveMemo(connection, user, msg);
 			case "memo-delete":
@@ -284,6 +288,68 @@ export class Chat extends Server<Env> {
 			message.createdAt,
 		);
 		this.broadcastJson({ type: "add", message });
+	}
+
+	hasOlderThan(createdAt: number | undefined) {
+		if (createdAt === undefined) return false;
+		return (
+			this.ctx.storage.sql
+				.exec(`SELECT 1 FROM messages WHERE created_at < ? LIMIT 1`, createdAt)
+				.toArray().length > 0
+		);
+	}
+
+	/** 위로 스크롤했을 때 이전 메시지. untilId가 있으면 그 메시지까지(고정 목록에서 오래된 메시지로 이동) */
+	sendHistory(connection: Connection, rawBefore: unknown, untilId?: string) {
+		const before = Number(rawBefore);
+		if (!Number.isFinite(before)) return;
+		const sql = this.ctx.storage.sql;
+		let rows: MessageRow[];
+
+		if (untilId) {
+			const target = this.findMessage(untilId);
+			if (!target) {
+				return this.send(connection, {
+					type: "history",
+					messages: [],
+					hasMore: this.hasOlderThan(before),
+					untilId,
+					notFound: true,
+				});
+			}
+			// 목표 메시지 앞쪽 몇 개도 함께 (앞뒤 맥락을 보이게)
+			const from = sql
+				.exec<{ createdAt: number }>(
+					`SELECT created_at AS createdAt FROM messages
+					 WHERE created_at <= ? ORDER BY created_at DESC LIMIT 1 OFFSET 10`,
+					target.createdAt,
+				)
+				.toArray()[0]?.createdAt ?? 0;
+			rows = sql
+				.exec<MessageRow>(
+					`SELECT ${MESSAGE_COLUMNS} FROM messages
+					 WHERE created_at >= ? AND created_at < ? ORDER BY created_at LIMIT 2000`,
+					from,
+					before,
+				)
+				.toArray();
+		} else {
+			rows = sql
+				.exec<MessageRow>(
+					`SELECT ${MESSAGE_COLUMNS} FROM messages
+					 WHERE created_at < ? ORDER BY created_at DESC LIMIT ?`,
+					before,
+					HISTORY_PAGE,
+				)
+				.toArray()
+				.reverse();
+		}
+		this.send(connection, {
+			type: "history",
+			messages: rows,
+			hasMore: this.hasOlderThan(rows[0]?.createdAt ?? before),
+			untilId,
+		});
 	}
 
 	findMessage(id: string) {
