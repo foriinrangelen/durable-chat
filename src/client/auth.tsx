@@ -161,6 +161,11 @@ export function LoginPage({ onLogin, notice }: { onLogin: (me: Me) => void; noti
 	return (
 		<div className="auth">
 			<section className="auth-card card">
+				{/* 맨 위 바가 없는 화면이라 로고는 카드 안에 */}
+				<div className="auth-brand">
+					<img src="/logo.webp" alt="삼성물산" className="auth-logo" />
+					<span className="auth-brand-text">건설부문 평택AX강의</span>
+				</div>
 				<h1 className="auth-title">로그인</h1>
 				{notice && (
 					<p className="notice auth-notice" role="status">

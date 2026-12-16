@@ -191,8 +191,6 @@ b {
 
 .stage-auth {
 	overflow-y: auto;
-	/* 스크롤바가 생겼다 없어져도 가운데 정렬이 흔들리지 않게 */
-	scrollbar-gutter: stable both-edges;
 }
 
 .stage-inner {
@@ -719,6 +717,30 @@ b {
 	padding: 36px 32px 28px;
 	border-color: rgba(255, 255, 255, 0.6);
 	box-shadow: var(--shadow-pop);
+}
+
+.auth-brand {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 22px;
+	padding-bottom: 22px;
+	border-bottom: 1px solid var(--gray-100);
+}
+
+.auth-logo {
+	display: block;
+	height: 40px;
+	width: auto;
+	max-width: 100%;
+}
+
+.auth-brand-text {
+	font-size: 15px;
+	font-weight: 700;
+	color: var(--gray-700);
+	letter-spacing: -0.03em;
 }
 
 .auth-title {
