@@ -1,6 +1,19 @@
 /**
  * 화면 공통 부품: 아이콘, 모달/시트, 확인창, 알림(토스트), 메뉴, 탭, 빈 상태.
  * 외부 UI 라이브러리 없이 직접 만든다. 모양은 public/styles.css에 있다.
+ *
+ * 들어 있는 것
+ * - Icon: SVG 선 아이콘 모음. <Icon.send size={16} /> 처럼 쓴다.
+ * - useMediaQuery: 화면 너비 같은 CSS 미디어 쿼리 결과를 상태로 돌려준다 (room.tsx가 좁은 화면 판단에 씀).
+ * - Modal: 네이티브 <dialog> 기반 모달/옆 시트. Esc·바깥 클릭으로 닫힌다.
+ * - ConfirmProvider + useConfirm: `const ok = await confirm({...})` 형태의 확인창.
+ * - ToastProvider + useToast: 화면 아래에 잠깐 뜨는 알림.
+ * - Menu: 버튼을 누르면 펼쳐지는 메뉴 (바깥 클릭·Esc로 닫힘).
+ * - Segmented: 여러 값 중 하나를 고르는 탭 버튼 묶음.
+ * - Empty: 목록이 비었을 때의 안내.
+ *
+ * index.tsx가 앱 전체를 ToastProvider/ConfirmProvider로 감싸고,
+ * account.tsx, auth.tsx, admin.tsx, room.tsx, rooms.tsx, search.tsx, composer.tsx가 이 부품들을 가져다 쓴다.
  */
 import React, {
 	createContext,
@@ -13,8 +26,14 @@ import React, {
 
 // ---------- 아이콘 (lucide 아이콘 모양을 참고한 단순 선 아이콘) ----------
 
+/** 아이콘 공통 props. size는 가로세로 픽셀(기본 18), 색은 글자색(currentColor)을 따른다 */
 type IconProps = { size?: number; className?: string };
 
+/**
+ * SVG 도형(path 등)을 받아 아이콘 컴포넌트를 만든다.
+ * 24x24 좌표계, 선 굵기 2로 통일하고, 화면 읽기 프로그램에는 숨긴다(aria-hidden).
+ * 아이콘에 의미가 있으면 감싸는 버튼에 aria-label을 붙여야 한다.
+ */
 function makeIcon(paths: React.ReactNode) {
 	return function SvgIcon({ size = 18, className }: IconProps) {
 		return (
@@ -36,6 +55,7 @@ function makeIcon(paths: React.ReactNode) {
 	};
 }
 
+/** 앱에서 쓰는 아이콘 전부. 새 아이콘은 여기에 makeIcon(...)으로 추가한다 */
 export const Icon = {
 	pin: makeIcon(
 		<>
@@ -243,12 +263,18 @@ export const Icon = {
 
 // ---------- 화면 너비 ----------
 
+/**
+ * CSS 미디어 쿼리(예: "(max-width: 760px)")가 지금 맞는지 알려 주고, 창 크기가 바뀌면 다시 그린다.
+ * @param query window.matchMedia에 넘길 문자열
+ * @returns 맞으면 true
+ */
 export function useMediaQuery(query: string) {
 	const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
 	useEffect(() => {
 		const mq = window.matchMedia(query);
 		const update = () => setMatches(mq.matches);
 		mq.addEventListener("change", update);
+		// query가 바뀐 경우 처음 값과 다를 수 있으니 한 번 맞춰 둔다
 		update();
 		return () => mq.removeEventListener("change", update);
 	}, [query]);
@@ -259,7 +285,15 @@ export function useMediaQuery(query: string) {
 
 /**
  * 네이티브 <dialog>로 만든 모달. 열려 있을 때만 그린다(닫으면 내용이 초기화됨).
- * variant: center(가운데), left/right(옆에서 나오는 시트)
+ * 부모가 `{open && <Modal .../>}`처럼 조건부로 그리고, 닫기는 onClose에서 그 상태를 끄는 방식이다.
+ * showModal()을 쓰므로 포커스 가두기와 뒤 화면 막기는 브라우저가 해 준다.
+ *
+ * - title: 머리글 제목
+ * - onClose: Esc, 바깥(배경) 클릭, 닫기(X) 버튼에서 불린다
+ * - footer: 아래 버튼 줄 (없으면 안 그림)
+ * - extra: 머리글 오른쪽, 닫기 버튼 앞에 놓을 추가 버튼
+ * - variant: center(가운데), left/right(옆에서 나오는 시트)
+ * - size: sm/md/lg 너비 (styles.css의 .modal.sm 등)
  */
 export function Modal({
 	title,
@@ -279,8 +313,10 @@ export function Modal({
 	size?: "sm" | "md" | "lg";
 }) {
 	const ref = useRef<HTMLDialogElement>(null);
+	// 마우스를 누른 곳이 배경이었는지. 뗄 때(click)와 함께 봐서 진짜 바깥 클릭만 닫는다
 	const pressedOutside = useRef(false);
 
+	// 처음 그릴 때 한 번만 연다. 닫을 때는 부모가 이 컴포넌트를 없애므로 close()를 따로 부르지 않는다
 	useEffect(() => {
 		const dialog = ref.current!;
 		dialog.showModal();
@@ -297,7 +333,8 @@ export function Modal({
 			ref={ref}
 			className={`modal place-${variant} ${size}`}
 			onCancel={(e) => {
-				e.preventDefault(); // Esc
+				// Esc를 눌렀을 때. 브라우저가 직접 닫지 못하게 막고, 닫기는 부모 상태(onClose)에 맡긴다
+				e.preventDefault();
 				onClose();
 			}}
 			onMouseDown={(e) => {
@@ -326,6 +363,7 @@ export function Modal({
 
 // ---------- 확인창: const ok = await confirm({...}) ----------
 
+/** 확인창 내용. okText 기본은 "확인", danger면 확인 버튼이 빨간색 */
 type ConfirmOptions = {
 	title: string;
 	body?: React.ReactNode;
@@ -333,12 +371,22 @@ type ConfirmOptions = {
 	danger?: boolean;
 };
 
+// Provider 밖에서 부르면 아무것도 띄우지 않고 "취소"(false)로 끝난다
 const ConfirmContext = createContext<(o: ConfirmOptions) => Promise<boolean>>(
 	async () => false,
 );
 
+/**
+ * 확인창을 띄우는 함수를 돌려준다.
+ * 예: `const confirm = useConfirm(); if (await confirm({ title: "지울까요?", danger: true })) ...`
+ * 확인을 누르면 true, 취소·Esc·바깥 클릭이면 false.
+ */
 export const useConfirm = () => useContext(ConfirmContext);
 
+/**
+ * useConfirm이 동작하도록 앱을 감싸는 Provider (index.tsx에서 사용).
+ * 한 번에 확인창 하나만 띄우며, 열린 상태와 Promise의 resolve를 함께 들고 있다.
+ */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 	const [state, setState] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(
 		null,
@@ -356,6 +404,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 		[],
 	);
 
+	/** 기다리던 쪽에 답을 넘기고 창을 닫는다 */
 	const finish = (value: boolean) => {
 		state?.resolve(value);
 		setState(null);
@@ -393,6 +442,13 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 
 // ---------- 알림(토스트) ----------
 
+/**
+ * 토스트 한 개의 내용.
+ * - tone: "error"면 빨간 모양에 경고 아이콘이 기본으로 붙는다
+ * - icon: 앞에 붙일 아이콘 (없으면 tone에 따라)
+ * - action: "되돌리기" 같은 버튼. 누르면 onClick 후 토스트가 사라진다
+ * - duration: 보여 줄 시간(ms). 없으면 3.5초, action이 있으면 8초
+ */
 type ToastInput = {
 	text: React.ReactNode;
 	tone?: "default" | "error";
@@ -404,20 +460,30 @@ type ToastItem = ToastInput & { id: number };
 
 const ToastContext = createContext<(t: ToastInput) => void>(() => {});
 
+/** 토스트를 띄우는 함수를 돌려준다. 예: `toast({ text: "저장했어요" })` */
 export const useToast = () => useContext(ToastContext);
 
+// 토스트 id (React key와 타이머 구분용). 앱 전체에서 하나씩 늘어난다
 let toastSeq = 0;
 
+/**
+ * useToast가 동작하도록 앱을 감싸는 Provider (index.tsx에서 사용).
+ * 화면 아래 .toasts 영역에 최대 3개까지 쌓아 보여 주고, 시간이 지나면 스스로 지운다.
+ * role="status" + aria-live로 화면 읽기 프로그램에도 읽힌다.
+ */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
 	const [toasts, setToasts] = useState<ToastItem[]>([]);
+	// 토스트 id → setTimeout 번호. 마우스를 올리면 멈추고 내리면 다시 건다
 	const timers = useRef(new Map<number, number>());
 
+	/** 토스트 하나를 타이머와 함께 지운다 */
 	const remove = useCallback((id: number) => {
 		window.clearTimeout(timers.current.get(id));
 		timers.current.delete(id);
 		setToasts((list) => list.filter((t) => t.id !== id));
 	}, []);
 
+	/** ms 뒤에 지우도록 타이머를 (다시) 건다. 이전 타이머는 취소한다 */
 	const schedule = useCallback(
 		(id: number, ms: number) => {
 			window.clearTimeout(timers.current.get(id));
@@ -426,6 +492,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 		[remove],
 	);
 
+	/** 새 토스트를 띄운다 (useToast가 돌려주는 함수) */
 	const show = useCallback(
 		(t: ToastInput) => {
 			const id = ++toastSeq;
@@ -472,6 +539,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
 // ---------- 펼침 메뉴 ----------
 
+/**
+ * 버튼을 누르면 아래로 펼쳐지는 메뉴. 메뉴 바깥을 누르거나 Esc를 누르면 닫힌다.
+ * - label: 버튼 안에 그릴 내용
+ * - buttonClass / ariaLabel: 버튼의 class와 화면 읽기용 이름
+ * - children: close 함수를 받아 메뉴 항목들을 그리는 함수. 항목을 누른 뒤 close()로 닫는다
+ * 지금은 account.tsx의 UserMenu(오른쪽 위 내 아이디 메뉴)에서 쓴다.
+ */
 export function Menu({
 	label,
 	buttonClass,
@@ -486,6 +560,7 @@ export function Menu({
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
 
+	// 열려 있는 동안만 문서 전체의 누르기·키 입력을 듣는다
 	useEffect(() => {
 		if (!open) return;
 		const onDown = (e: PointerEvent) => {
@@ -523,6 +598,12 @@ export function Menu({
 
 // ---------- 탭(구간 선택) ----------
 
+/**
+ * 여러 값 중 하나를 고르는 탭 버튼 묶음 (예: 알림 설정의 "모든 메시지/나를 부를 때/끄기").
+ * - value / onChange: 지금 고른 값과 바꿀 때 부를 함수 (부모가 상태를 들고 있다)
+ * - options: 고를 수 있는 값과 버튼에 보일 내용
+ * - label: 화면 읽기 프로그램용 묶음 이름
+ */
 export function Segmented<T extends string>({
 	value,
 	onChange,
@@ -553,6 +634,7 @@ export function Segmented<T extends string>({
 
 // ---------- 빈 상태 ----------
 
+/** 목록이나 검색 결과가 비었을 때 가운데에 보여 주는 안내. icon은 선택 */
 export function Empty({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
 	return (
 		<div className="empty">

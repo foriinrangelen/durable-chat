@@ -1,3 +1,23 @@
+/**
+ * 전체 관리자 페이지 ("/admin"). wrangler.json의 ADMIN_USERS에 적힌 아이디만 들어온다
+ * (index.tsx가 화면을 막고, 서버도 /api/admin/* 마다 다시 확인한다).
+ *
+ * 화면: 왼쪽 메뉴 + 오른쪽 본문. 메뉴는 세 가지
+ * - 대시보드(Dashboard): 숫자 카드(KPI), 최근 14일 메시지 막대그래프, 방별 메시지, 지금 접속 중, 최근 로그인·가입
+ * - 계정(UsersTab): 계정 목록·검색, 잠금 해제, 비밀번호 초기화(임시 비밀번호를 한 번만 보여 줌), 계정 삭제
+ * - 방(RoomsTab): 모든 방 목록·검색, 들어가기, 방 관리 창 열기, 삭제
+ *
+ * 서버 API (server/index.ts handleAdmin. 관리자 판정은 server/admin.ts isAdmin)
+ * - GET  /api/admin/dashboard?tz=<분>  대시보드 데이터. tz는 getTimezoneOffset() 값으로, 날짜별 집계를 보는 사람 시간대의 0시로 끊는다
+ * - GET  /api/admin/users              계정 목록
+ * - GET  /api/admin/rooms              방 목록 (메시지·사진 수, 접속자 포함)
+ * - POST /api/admin/reset | delete | unlock  { username }  비밀번호 초기화 / 계정 삭제 / 잠금 해제
+ * - POST /api/rooms/:id/delete         방 삭제 (방 관리 창과 같은 API)
+ *
+ * 다른 파일과의 관계
+ * - index.tsx(App)가 띄운다. 방 들어가기·방 관리 창 열기·방 삭제 알림은 props 콜백으로 App에 맡긴다.
+ * - 방 관리 창은 rooms.tsx의 RoomManageModal을 App이 그린다. 거기서 바꾸면 reloadKey가 늘어 여기 목록도 새로 부른다.
+ */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { AdminDashboard, AdminRoom, AdminUser, DailyCount, Room } from "../shared";
@@ -6,10 +26,15 @@ import { formatDateTime, formatTime } from "./format";
 import { RoomLogo } from "./rooms";
 import { Empty, Icon, Modal, useConfirm, useToast } from "./ui";
 
+/** App이 넘겨 주는 props. 대시보드·방 탭에도 그대로 넘긴다 */
 type AdminPageProps = {
+	/** 로그인한 본인 아이디 (계정 목록에서 "나" 표시, 자기 계정은 지울 수 없게) */
 	me: string;
+	/** 방 들어가기 */
 	onEnterRoom: (room: Room) => void;
+	/** 방 관리 창 열기 */
 	onManageRoom: (room: Room) => void;
+	/** 방 탭에서 방을 지웠음 (그 방에 연결돼 있었으면 App이 연결을 끊는다) */
 	onRoomDeleted: (id: string) => void;
 	/** 삭제 요청 직전(id)과 실패했을 때(null) */
 	onRoomDeleting: (id: string | null) => void;
@@ -17,8 +42,10 @@ type AdminPageProps = {
 	reloadKey: number;
 };
 
+/** 왼쪽 메뉴에서 고른 화면 */
 type View = "dashboard" | "users" | "rooms";
 
+/** 왼쪽 메뉴 항목: 이름, 본문 위 설명, 아이콘 */
 const VIEWS: { id: View; label: string; help: string; icon: React.ReactNode }[] = [
 	{ id: "dashboard", label: "대시보드", help: "계정·방·메시지를 한눈에 봅니다.", icon: <Icon.grid size={17} /> },
 	{
@@ -33,8 +60,9 @@ const VIEWS: { id: View; label: string; help: string; icon: React.ReactNode }[] 
 /** 전체 관리자 페이지 (ADMIN_USERS에 적힌 사람만): 왼쪽 메뉴 + 대시보드 / 계정 / 방 */
 export function AdminPage(props: AdminPageProps) {
 	const [view, setView] = useState<View>("dashboard");
-	const [reload, setReload] = useState(0);
+	const [reload, setReload] = useState(0); // 새로고침 버튼을 누를 때마다 늘린다
 	const current = VIEWS.find((v) => v.id === view)!;
+	// 새로고침 버튼과 App의 reloadKey(방 관리 창에서 바꿈) 둘 중 하나만 바뀌어도 값이 바뀌어 다시 불러온다
 	const reloadAll = reload + props.reloadKey;
 
 	return (
@@ -83,11 +111,17 @@ export function AdminPage(props: AdminPageProps) {
 // ---------- 대시보드 ----------
 
 const DAY_MS = 86_400_000;
+/** "12/15" 모양의 짧은 날짜 (그래프 눈금용) */
 const shortDate = (ts: number) => {
 	const d = new Date(ts);
 	return `${d.getMonth() + 1}/${d.getDate()}`;
 };
 
+/**
+ * 대시보드. 30초마다 새로 불러온다.
+ * props: onManageRoom(방별 막대를 누르면 방 관리 창), onGo(카드의 "모든 계정"·"모든 방"으로 다른 탭 열기),
+ * reload(바뀌면 바로 다시 불러오기)
+ */
 function Dashboard({
 	onManageRoom,
 	onGo,
@@ -96,6 +130,7 @@ function Dashboard({
 	const [data, setData] = useState<AdminDashboard | null>(null);
 	const [error, setError] = useState("");
 
+	/** 대시보드 데이터 불러오기. tz를 보내 "오늘"을 보는 사람 시간대로 맞춘다 */
 	const load = useCallback(async () => {
 		const r = await api<AdminDashboard>(`/api/admin/dashboard?tz=${new Date().getTimezoneOffset()}`);
 		if (r.ok && r.users && r.rooms && r.daily) {
@@ -111,6 +146,7 @@ function Dashboard({
 		return () => clearInterval(timer);
 	}, [load, reload]);
 
+	// 숫자 카드에 쓸 값. "이번 주"는 지금부터 7일 전까지, 오늘·어제는 daily 배열의 마지막 두 칸(마지막이 오늘)
 	const kpi = useMemo(() => {
 		if (!data) return null;
 		const weekAgo = Date.now() - 7 * DAY_MS;
@@ -146,6 +182,7 @@ function Dashboard({
 		);
 	}
 
+	// 카드별 목록 (sort가 원래 배열을 바꾸지 않게 복사해서 정렬)
 	const recentLogins = [...data.users]
 		.filter((u) => u.lastLoginAt)
 		.sort((a, b) => b.lastLoginAt! - a.lastLoginAt!)
@@ -255,6 +292,10 @@ function Dashboard({
 	);
 }
 
+/**
+ * 숫자 카드 하나. label 제목, value 큰 숫자, sub 아래 설명, tone 숫자 색.
+ * onClick이 있으면 눌러서 이동할 수 있는 버튼으로 그린다 (예: 잠긴 계정 → 계정 탭)
+ */
 function Kpi({
 	label,
 	value,
@@ -288,10 +329,12 @@ function Kpi({
 function DailyChart({ daily }: { daily: DailyCount[] }) {
 	const max = Math.max(...daily.map((d) => d.count), 0);
 	// 눈금: 0, 중간, 위 (보기 좋은 수로)
+	// step은 max/2의 자릿수(1, 10, 100…). 위 눈금(top)은 max 이상인 step의 짝수 배라 중간 눈금도 딱 떨어진다.
+	// 예: max 25 → step 10 → top 40, 중간 20. 메시지가 거의 없어도 최소 4까지는 그린다
 	const step = max <= 4 ? 1 : Math.pow(10, Math.floor(Math.log10(max / 2)));
 	const top = Math.max(Math.ceil(max / step / 2) * 2 * step, 4);
 	const ticks = [top, top / 2, 0];
-	const last = daily.length - 1;
+	const last = daily.length - 1; // 마지막 칸이 오늘
 	return (
 		<div className="chart">
 			<div className="chart-plot">
@@ -317,6 +360,7 @@ function DailyChart({ daily }: { daily: DailyCount[] }) {
 					))}
 				</div>
 			</div>
+			{/* 아래 날짜는 오늘부터 거꾸로 하루 걸러 하나씩만 적는다 (14개를 다 적으면 좁은 화면에서 겹친다) */}
 			<div className="chart-x" aria-hidden="true">
 				{daily.map((d, i) => (
 					<span key={d.day}>{i === last ? "오늘" : (last - i) % 2 === 0 ? shortDate(d.day) : ""}</span>
@@ -341,6 +385,7 @@ function DailyChart({ daily }: { daily: DailyCount[] }) {
 /** 방별 메시지 가로 막대 (누르면 방 관리) */
 function RoomBars({ rooms, onManage }: { rooms: AdminRoom[]; onManage: (room: Room) => void }) {
 	if (rooms.length === 0) return <p className="dash-empty">방이 없어요.</p>;
+	// 가장 많은 방을 100%로. 메시지가 하나도 없을 때 0으로 나누지 않게 최소 1
 	const max = Math.max(...rooms.map((r) => r.messages), 1);
 	return (
 		<ul className="hbars">
@@ -361,6 +406,10 @@ function RoomBars({ rooms, onManage }: { rooms: AdminRoom[]; onManage: (room: Ro
 	);
 }
 
+/**
+ * 대시보드 카드의 사람 목록 (최근 로그인, 새로 가입).
+ * when(u): 오른쪽에 보일 시각 글자, empty: 목록이 비었을 때 문구
+ */
 function PeopleList({
 	users,
 	when,
@@ -385,7 +434,11 @@ function PeopleList({
 	);
 }
 
-/** 계정 목록, 비밀번호 초기화, 잠금 해제, 계정 삭제 */
+/**
+ * 계정 목록, 비밀번호 초기화, 잠금 해제, 계정 삭제.
+ * 본인과 다른 관리자 계정에는 초기화·삭제 버튼을 보이지 않는다 (서버도 막는다).
+ * me: 본인 아이디, reload: 바뀌면 다시 불러오기
+ */
 function UsersTab({ me, reload }: { me: string; reload: number }) {
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -393,8 +446,10 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 	const [loadError, setLoadError] = useState("");
 	const [query, setQuery] = useState("");
 	const [busy, setBusy] = useState<string | null>(null); // 작업 중인 아이디
+	// 방금 초기화한 계정의 임시 비밀번호. 창을 닫으면 지워져 다시 볼 수 없다
 	const [issued, setIssued] = useState<{ username: string; password: string } | null>(null);
 
+	/** 계정 목록 불러오기 (GET /api/admin/users) */
 	const load = useCallback(async () => {
 		const r = await api<{ users: AdminUser[] }>("/api/admin/users");
 		if (r.ok && r.users) {
@@ -409,12 +464,17 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 		load();
 	}, [load, reload]);
 
+	// 아이디 검색 (대소문자 무시, 일부만 맞아도)
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		return (users ?? []).filter((u) => !q || u.username.toLowerCase().includes(q));
 	}, [users, query]);
 
 
+	/**
+	 * 계정 작업 요청 (POST /api/admin/<action>). 끝나면 목록을 다시 부른다.
+	 * reset은 서버가 임시 비밀번호를 돌려주므로 창으로 보여 준다
+	 */
 	const run = async (u: AdminUser, action: "reset" | "delete" | "unlock") => {
 		setBusy(u.username);
 		const r = await api<{ username: string; password: string }>(`/api/admin/${action}`, {
@@ -431,6 +491,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 		load();
 	};
 
+	/** 비밀번호 초기화 확인 창 */
 	const askReset = async (u: AdminUser) => {
 		const ok = await confirm({
 			title: `${u.username}님의 비밀번호를 초기화할까요?`,
@@ -445,6 +506,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 		if (ok) run(u, "reset");
 	};
 
+	/** 계정 삭제 확인 창 */
 	const askDelete = async (u: AdminUser) => {
 		const ok = await confirm({
 			title: `${u.username} 계정을 삭제할까요?`,
@@ -495,6 +557,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 					</Empty>
 				) : (
 					<div className="user-table" role="table" aria-label="계정 목록">
+						{/* div로 만든 표. 좁은 화면에서는 CSS가 한 줄을 카드처럼 쌓고 data-label을 칸 이름으로 보여 준다 */}
 						<div className="user-row head" role="row">
 							<span role="columnheader">아이디</span>
 							<span role="columnheader">가입</span>
@@ -505,6 +568,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 							</span>
 						</div>
 						{filtered.map((u) => {
+							// 아이디는 대소문자를 가리지 않는다
 							const self = u.username.toLowerCase() === me.toLowerCase();
 							const working = busy === u.username;
 							return (
@@ -584,15 +648,19 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 	);
 }
 
-/** 모든 방: 들어가기, 방 관리, 삭제 */
+/**
+ * 모든 방: 들어가기, 방 관리, 삭제.
+ * 삭제는 App에 알려(onRoomDeleting → onRoomDeleted) 그 방에 연결돼 있었으면 끊고 알림이 두 번 뜨지 않게 한다
+ */
 function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, onRoomDeleting, reload }: AdminPageProps & { reload: number }) {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const [rooms, setRooms] = useState<AdminRoom[] | null>(null);
 	const [loadError, setLoadError] = useState("");
 	const [query, setQuery] = useState("");
-	const [busy, setBusy] = useState<string | null>(null);
+	const [busy, setBusy] = useState<string | null>(null); // 삭제 중인 방 id
 
+	/** 방 목록 불러오기 (GET /api/admin/rooms) */
 	const load = useCallback(async () => {
 		const r = await api<{ rooms: AdminRoom[] }>("/api/admin/rooms");
 		if (r.ok && r.rooms) {
@@ -605,6 +673,7 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, onRoomDeleting, re
 		load();
 	}, [load, reload]);
 
+	// 방 이름이나 만든 사람으로 검색
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		return (rooms ?? []).filter(
@@ -613,6 +682,7 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, onRoomDeleting, re
 	}, [rooms, query]);
 
 
+	/** 확인 창을 띄우고 방 삭제 (POST /api/rooms/:id/delete). 실패하면 App에 null을 알려 표시를 지운다 */
 	const remove = async (room: AdminRoom) => {
 		const ok = await confirm({
 			title: `‘${room.title}’ 방을 삭제할까요?`,
@@ -723,7 +793,10 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, onRoomDeleting, re
 	);
 }
 
-/** 초기화한 임시 비밀번호를 한 번만 보여 준다 */
+/**
+ * 초기화한 임시 비밀번호를 한 번만 보여 준다.
+ * 서버는 임시 비밀번호를 해시로만 저장하므로 이 창을 닫으면 다시 알아낼 방법이 없다
+ */
 function IssuedPassword({
 	username,
 	password,

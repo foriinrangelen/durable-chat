@@ -1,3 +1,25 @@
+/**
+ * 방 목록과 방 관련 화면 조각들.
+ *
+ * 들어 있는 것
+ * - 맨 위 바 조각: TopBar(틀), BackButton, RoomBrand(방 로고·이름), PageTitle. index.tsx(App)가 화면마다 조합한다.
+ * - RoomLogo: 방 목록·관리자 페이지의 작은 방 로고 (없으면 첫 글자)
+ * - RoomListPage: 로그인 다음 화면. 방 목록과 "방 만들기"
+ * - RoomModal: 방 만들기 창
+ * - RoomManageModal / ManageBody: 방 관리 창 (방을 만든 사람 = 방 관리자, 그리고 전체 관리자).
+ *   이름·로고 바꾸기, 메시지·사진·고정 수, 지금 접속한 사람, 방 삭제
+ * - useRoomForm: 방 이름·로고 입력칸과 저장. 방 만들기 창과 방 관리 창이 같이 쓴다
+ *
+ * 서버 API (server/index.ts handleRooms)
+ * - GET  /api/rooms              방 목록 (접속 인원, 내가 관리할 수 있는지 포함)
+ * - POST /api/rooms              방 만들기 { title, logo }
+ * - POST /api/rooms/:id          이름·로고 바꾸기 { title, logo }. 서버가 방 안 사람들에게 "room" 메시지를 보낸다
+ * - GET  /api/rooms/:id/manage   방 관리 창의 방 정보와 숫자
+ * - POST /api/rooms/:id/delete   방 삭제. 방 안 사람들의 연결은 닫힘 코드 4005로 끊긴다
+ * - POST /api/upload             로고 사진 올리기 (image.ts uploadImage). 돌려받은 R2 키를 logo로 저장한다
+ *
+ * 방 관리 창은 index.tsx가 App 맨 아래에 한 번만 그린다 (방 목록·채팅방·관리자 페이지 어디서 열어도 같은 창).
+ */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { MAX_ROOM_TITLE, type Room, type RoomStats, type RoomSummary } from "../shared";
@@ -66,7 +88,16 @@ export function PageTitle({ icon, children }: { icon: React.ReactNode; children:
 	);
 }
 
-/** 로그인 다음 화면: 방 목록. 여기서 방을 만든다 */
+/**
+ * 로그인 다음 화면: 방 목록. 여기서 방을 만든다.
+ *
+ * props
+ * - me: 로그인한 본인 (지금은 쓰지 않지만 App이 넘겨 준다)
+ * - onEnter(room): 방 들어가기 (방을 만든 뒤에도 바로 들어간다)
+ * - onManage(room): 방 관리 창 열기 (관리할 수 있는 방에만 버튼이 보인다)
+ * - onLogout(): 목록을 부를 때 401이면 세션이 끝난 것이라 로그인 화면으로
+ * - reloadKey: 바뀌면 목록을 다시 부른다
+ */
 export function RoomListPage({
 	onEnter,
 	onManage,
@@ -81,10 +112,11 @@ export function RoomListPage({
 	reloadKey: number;
 }) {
 	const toast = useToast();
-	const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
+	const [rooms, setRooms] = useState<RoomSummary[] | null>(null); // null: 처음 불러오는 중
 	const [error, setError] = useState("");
-	const [creating, setCreating] = useState(false);
+	const [creating, setCreating] = useState(false); // 방 만들기 창이 열려 있는지
 
+	/** 방 목록 불러오기 (GET /api/rooms). 실패해도 이전 목록은 그대로 두고 오류만 위에 띄운다 */
 	const load = useCallback(async () => {
 		const r = await api<{ rooms: RoomSummary[] }>("/api/rooms");
 		if (r.status === 401) return onLogout();
@@ -94,7 +126,8 @@ export function RoomListPage({
 		} else setError(r.error ?? "방 목록을 불러오지 못했습니다.");
 	}, [onLogout]);
 
-	// 접속 인원이 바뀌니 가끔 새로 고친다
+	// 접속 인원이 바뀌니 가끔 새로 고친다 (15초마다, 그리고 이 창으로 돌아올 때).
+	// reloadKey가 바뀌면 이 effect가 다시 돌아 바로 한 번 불러온다
 	useEffect(() => {
 		load();
 		const timer = setInterval(load, 15_000);
@@ -177,7 +210,17 @@ export function RoomListPage({
 	);
 }
 
-/** 방 관리 창 (방을 만든 사람과 전체 관리자): 이름·로고, 숫자, 접속자, 방 삭제 */
+/**
+ * 방 관리 창 (방을 만든 사람과 전체 관리자): 이름·로고, 숫자, 접속자, 방 삭제.
+ * 열려 있는 동안 15초마다 숫자와 접속자를 새로 불러온다.
+ *
+ * props
+ * - roomId: 관리할 방 id
+ * - onClose(): 창 닫기
+ * - onRoomChange(room): 이름·로고를 저장함 (맨 위 바, 목록 갱신)
+ * - onDeleting / onDeleted: 삭제 직전과 삭제 성공
+ * - onGone(message, missing): 방이 없어졌거나 권한이 사라짐 (예: 다른 관리자가 지움)
+ */
 export function RoomManageModal({
 	roomId,
 	onClose,
@@ -197,14 +240,17 @@ export function RoomManageModal({
 }) {
 	const toast = useToast();
 	const confirm = useConfirm();
-	const [data, setData] = useState<{ room: Room; stats: RoomStats } | null>(null);
+	const [data, setData] = useState<{ room: Room; stats: RoomStats } | null>(null); // null: 처음 불러오는 중
 	const [error, setError] = useState("");
-	const [deleting, setDeleting] = useState(false);
+	const [deleting, setDeleting] = useState(false); // 버튼 표시용
+	// 삭제를 시작했으면 주기적으로 불러오기를 멈춘다. 그러지 않으면 지운 방을 불러오다 404를 받아
+	// "방을 찾을 수 없음"(onGone)이 삭제 완료 알림과 함께 뜬다. 응답을 기다리는 사이에도 바로 보여야 해서 ref
 	const deletingRef = useRef(false);
 	// 부모가 렌더할 때마다 새 함수를 넘겨도 다시 불러오지 않게
 	const callbacks = useRef({ onGone });
 	callbacks.current = { onGone };
 
+	/** 방 정보와 숫자 불러오기 (GET /api/rooms/:id/manage). 404·403이면 창을 닫게 부모에 알린다 */
 	const load = useCallback(async () => {
 		if (deletingRef.current) return;
 		const r = await api<{ room: Room; stats: RoomStats }>(`/api/rooms/${roomId}/manage`);
@@ -225,6 +271,7 @@ export function RoomManageModal({
 		return () => clearInterval(timer);
 	}, [load]);
 
+	/** 확인 창을 띄우고 방 삭제 (POST /api/rooms/:id/delete) */
 	const remove = async () => {
 		if (!data) return;
 		const { room } = data;
@@ -276,6 +323,15 @@ export function RoomManageModal({
 	);
 }
 
+/**
+ * 방 관리 창의 본문. 데이터를 받은 뒤에만 그려서, useRoomForm이 실제 방 이름·로고로 시작하게 한다.
+ *
+ * props
+ * - room / stats: 방 정보와 숫자 (stats는 15초마다 바뀌지만 입력칸은 처음 값을 유지한다)
+ * - deleting: 삭제 중 (버튼을 막는다)
+ * - onRemove(): 방 삭제 버튼
+ * - onSaved(room): 이름·로고를 저장함
+ */
 function ManageBody({
 	room,
 	stats,
@@ -376,21 +432,36 @@ function ManageBody({
 	);
 }
 
-/** 방 이름·로고 입력칸과 저장. 방 만들기 창과 방 관리 창이 같이 쓴다 */
+/**
+ * 방 이름·로고 입력칸과 저장. 방 만들기 창과 방 관리 창이 같이 쓴다.
+ *
+ * room: 고칠 방. null이면 새 방 만들기 (POST /api/rooms), 있으면 고치기 (POST /api/rooms/:id).
+ * 로고는 고르는 즉시 줄여서(prepareImage) 서버에 올리고(POST /api/upload), 돌려받은 R2 키를 logo에 둔다.
+ * 실제로 방에 적용되는 것은 저장할 때다.
+ *
+ * 돌려주는 것
+ * - fields: 그릴 입력칸들 (방 이름, 로고 상자, 맨 위 바 미리보기, 오류)
+ * - save(): 저장. 성공하면 서버가 돌려준 방, 실패하거나 막혔으면 null
+ * - saving / uploading: 저장 중, 로고 올리는 중 (버튼을 막는 데 쓴다)
+ * - dirty: 바뀐 게 있는지 (새 방이면 항상 true)
+ */
 function useRoomForm(room: Room | null) {
 	const [title, setTitle] = useState(room?.title ?? "");
-	const [logo, setLogo] = useState<string | null>(room?.logo ?? null);
-	const [preview, setPreview] = useState<string | null>(null); // 올리는 중인 로고
+	const [logo, setLogo] = useState<string | null>(room?.logo ?? null); // 저장할 로고의 R2 키 (예: img/….webp)
+	// 올리는 중인 로고. 업로드가 끝나기 전에도 바로 보이게 내 컴퓨터의 파일을 blob: 주소로 보여 준다
+	const [preview, setPreview] = useState<string | null>(null);
 	const [uploading, setUploading] = useState(false);
-	const [dragging, setDragging] = useState(false);
-	const [titleError, setTitleError] = useState("");
-	const [formError, setFormError] = useState("");
+	const [dragging, setDragging] = useState(false); // 로고 상자 위로 파일을 끌고 있는지
+	const [titleError, setTitleError] = useState(""); // 방 이름 칸 아래 오류
+	const [formError, setFormError] = useState(""); // 업로드·저장 오류
 	const [saving, setSaving] = useState(false);
-	const busyRef = useRef(false);
-	const fileRef = useRef<HTMLInputElement>(null);
+	const busyRef = useRef(false); // 저장 요청 중복 방지 (아래 save 설명)
+	const fileRef = useRef<HTMLInputElement>(null); // 숨겨 둔 파일 선택 칸. 로고 상자를 누르면 대신 연다
 
+	// blob: 주소는 직접 풀어 줘야 메모리가 돌아온다. 미리보기가 바뀌거나 창이 닫힐 때 이전 것을 푼다
 	useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
 
+	/** 로고 사진을 골랐을 때: 미리보기를 띄우고 줄여서 올린다. 실패하면 미리보기를 지우고 이전 로고로 */
 	const pick = async (file: File) => {
 		setFormError("");
 		setPreview(URL.createObjectURL(file));
@@ -430,6 +501,7 @@ function useRoomForm(room: Room | null) {
 		return r.room;
 	};
 
+	// 보여 줄 로고: 올리는 중인 미리보기가 먼저, 없으면 저장할 로고
 	const shownLogo = preview ?? (logo ? `/${logo}` : null);
 	const dirty = !room || title.trim() !== room.title || logo !== room.logo;
 
@@ -537,7 +609,10 @@ function useRoomForm(room: Room | null) {
 	return { fields, save, saving, uploading, dirty };
 }
 
-/** 방 만들기 창 */
+/**
+ * 방 만들기 창. 만들면 onSaved(room)로 새 방을 넘긴다 (RoomListPage가 바로 들어간다).
+ * 버튼이 창 아래(footer)에 있어 form 밖이라, 버튼은 submit()을 직접 부르고 Enter는 form의 onSubmit이 받는다
+ */
 export function RoomModal({ onClose, onSaved }: { onClose: () => void; onSaved: (room: Room) => void }) {
 	const form = useRoomForm(null);
 	const submit = async (e?: React.FormEvent) => {

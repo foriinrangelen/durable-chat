@@ -1,3 +1,13 @@
+/**
+ * 로그인한 뒤의 "내 계정" 관련 화면.
+ * - UserMenu: 맨 위 바 오른쪽의 내 아이디 메뉴 (관리자 페이지 이동, 알림 설정, 비밀번호 변경, 로그아웃)
+ * - BarButton: 맨 위 바 오른쪽에 놓는 작은 버튼
+ * - PasswordModal: 본인 비밀번호 변경 (POST /api/password)
+ * - NotifyModal: 알림 설정 (notify.ts에 저장, 브라우저 알림 권한 요청)
+ *
+ * index.tsx가 UserMenu와 BarButton을 맨 위 바에 놓는다.
+ * 입력칸 모양은 auth.tsx의 Field를, 모달·메뉴·토스트는 ui.tsx를 쓴다.
+ */
 import React, { useState } from "react";
 
 import { PASSWORD_MIN } from "../shared";
@@ -14,7 +24,13 @@ import {
 } from "./notify";
 import { Icon, Menu, Modal, Segmented, useToast } from "./ui";
 
-/** 오른쪽 위 내 아이디 메뉴: (전체 관리자 페이지), 알림 설정, 비밀번호 변경, 로그아웃 */
+/**
+ * 오른쪽 위 내 아이디 메뉴: (전체 관리자 페이지), 알림 설정, 비밀번호 변경, 로그아웃
+ * - user / admin: 로그인한 본인 아이디와 전체 관리자 여부
+ * - onLogout: 서버 로그아웃 요청이 끝난 뒤 불린다 (index.tsx가 로그인 화면으로 돌린다)
+ * - onOpenAdmin: 전체 관리자 페이지로 이동
+ * 알림 설정·비밀번호 변경 모달도 이 컴포넌트가 직접 띄운다.
+ */
 export function UserMenu({
 	user,
 	admin,
@@ -27,14 +43,19 @@ export function UserMenu({
 	/** 전체 관리자에게만 메뉴 항목이 보인다 */
 	onOpenAdmin?: () => void;
 }) {
+	// 지금 열린 모달 (메뉴에서 고른 것)
 	const [open, setOpen] = useState<"notify" | "password" | null>(null);
+	// 알림 설정은 localStorage에서 읽어 오고, 바꿀 때마다 저장한다
 	const [notify, setNotify] = useState<NotifySettings>(loadNotifySettings);
 
+	/** 서버 세션을 지우고(쿠키 만료) 로그인 화면으로 */
 	const logout = async () => {
+		// 실패(오프라인 등)해도 화면은 로그아웃 상태로 넘어간다
 		await api("/api/logout", {});
 		onLogout();
 	};
 
+	/** 메뉴 항목 하나. 누르면 메뉴를 먼저 닫고 동작한다 */
 	const item = (icon: React.ReactNode, label: string, onClick: () => void, close: () => void) => (
 		<button
 			type="button"
@@ -92,7 +113,7 @@ export function UserMenu({
 	);
 }
 
-/** 맨 위 바 오른쪽 버튼 (좁은 화면에서는 아이콘만) */
+/** 맨 위 바 오른쪽 버튼 (좁은 화면에서는 아이콘만). label은 마우스를 올리면 뜨는 설명(title)으로도 쓴다 */
 export function BarButton({
 	icon,
 	label,
@@ -110,18 +131,27 @@ export function BarButton({
 	);
 }
 
+/** 비밀번호 변경 폼의 입력값: 지금 비밀번호, 새 비밀번호, 새 비밀번호 확인 */
 type Values = { current: string; next: string; confirm: string };
+/** 칸별 오류 문구 (없으면 그 칸은 정상) */
 type Errors = Partial<Record<keyof Values, string>>;
 
-/** 본인 비밀번호 변경. 바꾸면 다른 기기에서는 로그아웃된다 */
+/**
+ * 본인 비밀번호 변경. 바꾸면 다른 기기에서는 로그아웃된다
+ * (서버가 지금 세션만 남기고 나머지 세션을 지운다).
+ * 브라우저에서 먼저 길이·확인값을 검사하고, 지금 비밀번호가 맞는지는 서버가 본다.
+ * 성공하면 토스트를 띄우고 onClose를 부른다.
+ */
 export function PasswordModal({ onClose }: { onClose: () => void }) {
 	const toast = useToast();
 	const [values, setValues] = useState<Values>({ current: "", next: "", confirm: "" });
 	const [errors, setErrors] = useState<Errors>({});
+	// 서버가 돌려준 오류 (예: 지금 비밀번호가 틀림)
 	const [serverError, setServerError] = useState("");
 	const [busy, setBusy] = useState(false);
 
-	const change = (key: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) => {
+	/** 칸 하나의 onChange. 고치기 시작하면 그 칸의 오류와 서버 오류를 지운다 */
+	const change =(key: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) => {
 		setValues((v) => ({ ...v, [key]: e.target.value }));
 		if (errors[key]) setErrors((er) => ({ ...er, [key]: undefined }));
 		if (serverError) setServerError("");
@@ -147,6 +177,11 @@ export function PasswordModal({ onClose }: { onClose: () => void }) {
 		onClose();
 	};
 
+	/**
+	 * 비밀번호 입력칸. id는 Field의 label과 이어지도록 "pw-<칸 이름>"이고,
+	 * 오류가 있으면 aria-describedby로 오류 문구(Field가 그린 "pw-<칸 이름>-error")를 가리킨다.
+	 * autoComplete는 비밀번호 관리자가 지금/새 비밀번호를 구분하도록 넘긴다.
+	 */
 	const input = (key: keyof Values, autoComplete: string, placeholder: string) => (
 		<input
 			id={`pw-${key}`}
@@ -177,6 +212,7 @@ export function PasswordModal({ onClose }: { onClose: () => void }) {
 				</>
 			}
 		>
+			{/* 제출 버튼은 모달 footer에 있어서 form="password-form"으로 이 폼과 잇는다 */}
 			<form id="password-form" className="form" onSubmit={submit} noValidate>
 				<Field id="pw-current" label="지금 비밀번호" icon={<Icon.lock size={17} />} error={errors.current}>
 					{input("current", "current-password", "지금 쓰는 비밀번호")}
@@ -202,7 +238,12 @@ export function PasswordModal({ onClose }: { onClose: () => void }) {
 	);
 }
 
-/** 알림 설정: 어떤 메시지에 알릴지, 소리, 브라우저 알림 권한 */
+/**
+ * 알림 설정: 어떤 메시지에 알릴지, 소리, 브라우저 알림 권한
+ * - settings / onChange: 지금 설정과, 바꿀 때 부를 함수 (UserMenu가 저장까지 한다). 바꾸면 바로 적용된다
+ * - onClose: 닫기
+ * 브라우저 알림 권한은 사용자가 버튼을 눌렀을 때만 요청한다 (브라우저가 그때만 허락 창을 띄운다).
+ */
 export function NotifyModal({
 	settings,
 	onChange,
@@ -213,10 +254,12 @@ export function NotifyModal({
 	onClose: () => void;
 }) {
 	const support = notificationSupport();
+	// 알림을 못 쓰는 환경이면 Notification 객체가 없을 수 있으므로 "none"으로 둔다
 	const [permission, setPermission] = useState<NotificationPermission | "none">(
 		support === "ok" ? Notification.permission : "none",
 	);
 
+	/** 브라우저 알림 허락 창을 띄우고 결과를 화면에 반영한다 */
 	const ask = async () => {
 		if (support !== "ok") return;
 		setPermission(await Notification.requestPermission());
@@ -263,6 +306,7 @@ export function NotifyModal({
 						type="button"
 						className="btn secondary sm push-right"
 						onClick={() => {
+							// 이 클릭이 "사용자 동작"이라 여기서 소리를 준비하면 바로 들린다
 							unlockSound();
 							playChime(true);
 						}}

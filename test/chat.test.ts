@@ -1,3 +1,14 @@
+/**
+ * 채팅방 웹소켓 테스트 (src/server/chat.ts의 Chat Durable Object, partyserver).
+ * 대부분 기본 방 "main"에서 helpers.connect()로 웹소켓을 열고 주고받는다.
+ * - 채팅방 연결: 로그인 필요, 첫 "all" 메시지, 보낸 사람 이름은 서버가 정한다
+ * - 메시지 삭제·수정·고정: 본인/관리자 권한, 수정 시각, 고정 목록 방송
+ * - 검색과 이전 대화: LIKE의 %·_ 그대로 찾기, 처음 100개 + 위로 올리면 50개씩
+ * - 최근 메시지 목록: 많이 지워도 그 앞의 메시지로 채워서 보낸다
+ * - 사진: 업로드 형식 검사(R2), 로그인한 사람만 보기, 남의 사진 쓰기 금지, 메시지 지우면 사진도 삭제
+ * - 연결 끊기: 로그아웃(4001), 계정 삭제(4003), 세션 만료(4002) 때 서버가 끊는 코드
+ * 같은 파일의 테스트끼리 "main" 방의 메시지가 쌓이므로, 개수는 범위로 확인하는 곳이 있다.
+ */
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
@@ -6,9 +17,10 @@ import { account, call, connect, post, signup } from "./helpers";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
+/** 겹치지 않는 메시지 id (메시지 id는 보내는 쪽이 정한다) */
 const id = () => `t${Date.now().toString(36)}${seq++}`;
 
-/** 1x1 PNG */
+/** 1x1 PNG (서버가 파일 앞부분으로 진짜 PNG인지 검사하므로 실제 PNG 데이터가 필요하다) */
 const PNG = Uint8Array.from(
 	atob(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -54,6 +66,7 @@ describe("메시지 삭제·수정·고정", () => {
 		await b.next("add", (m) => m.message.id === mid);
 
 		b.send({ type: "delete", id: mid });
+		// 거절은 보낸 사람에게만 "error"로 온다
 		const err = await b.next("error", undefined, { fromNow: true });
 		expect(err.error).toContain("본인이 보낸 메시지만");
 
@@ -93,6 +106,7 @@ describe("메시지 삭제·수정·고정", () => {
 });
 
 describe("검색과 이전 대화", () => {
+	// SQL LIKE에서 %와 _는 "아무 글자"라는 뜻이라, 이스케이프하지 않으면 엉뚱한 메시지까지 찾힌다
 	it("검색어의 %와 _는 글자 그대로 찾는다", async () => {
 		const a = await connect(await signup("search_a"));
 		for (const content of ["진행률 100% 완료", "진행률 100 완료", "file_name 확인"]) {
@@ -122,9 +136,11 @@ describe("검색과 이전 대화", () => {
 			last = id();
 			a.send({ type: "add", id: last, content: `메시지 ${i}` });
 		}
+		// 마지막 메시지가 돌아오면 앞의 것도 다 저장된 것이다 (순서대로 처리)
 		await a.next("add", (m) => m.message.id === last, { timeout: 10_000 });
 		a.close();
 
+		// 새로 접속해서 처음 받는 목록을 본다
 		const b = await connect(cookie);
 		const all = await b.next("all");
 		expect(all.messages.length).toBe(100);
@@ -143,6 +159,8 @@ describe("검색과 이전 대화", () => {
 });
 
 describe("최근 메시지 목록", () => {
+	// 서버는 최근 100개를 메모리에도 들고 있다. 지운 뒤 저장소(SQLite)에서 앞의 메시지로 다시 채우는지 본다.
+	// 다른 테스트의 메시지와 섞이지 않게 새 방을 만들어 쓴다
 	it("최근 메시지를 많이 지워도 새로 들어온 사람은 그 앞의 메시지를 받는다", async () => {
 		const cookie = await signup("refill_a");
 		const res = await post("/api/rooms", { title: "지우기 테스트", logo: null }, { cookie });
@@ -161,6 +179,7 @@ describe("최근 메시지 목록", () => {
 
 		const b = await connect(cookie, roomId);
 		const all = await b.next("all");
+		// 사람이 보낸 메시지(role: "user")만 비교한다. 남은 앞의 5개가 순서대로 와야 한다
 		expect(all.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(
 			[0, 1, 2, 3, 4].map((i) => `메시지 ${i}`),
 		);
@@ -171,6 +190,7 @@ describe("최근 메시지 목록", () => {
 describe("사진", () => {
 	it("이미지가 아닌 파일은 거절하고, 사진은 로그인한 사람만 본다", async () => {
 		const cookie = await signup("photo_a");
+		// Content-Type만 image/png이고 내용은 HTML → 파일 내용 검사로 거절(415)
 		const fake = await call("/api/upload", {
 			method: "POST",
 			headers: { "Content-Type": "image/png" },
@@ -189,11 +209,13 @@ describe("사진", () => {
 		const { image } = await up.json<{ image: string }>();
 		expect(image).toMatch(/^img\/[0-9a-f-]{36}\.png$/);
 
+		// 쿠키 없이는 사진을 못 본다. 브라우저 공용 캐시에도 남지 않게 private
 		expect((await call(`/${image}`)).status).toBe(401);
 		const view = await call(`/${image}`, { cookie });
 		expect(view.status).toBe(200);
 		expect(view.headers.get("Content-Type")).toBe("image/png");
 		expect(view.headers.get("Cache-Control")).toContain("private");
+		// 본문을 다 읽어 R2 스트림을 닫는다
 		await view.arrayBuffer();
 	});
 
@@ -220,6 +242,7 @@ describe("사진", () => {
 
 		owner.send({ type: "delete", id: mid });
 		await owner.next("delete", (m) => m.id === mid);
+		// R2 사진 삭제는 응답을 기다리지 않고 뒤에서(waitUntil) 하므로 잠깐 기다린다
 		await sleep(100);
 		expect(await env.IMAGES.head(image)).toBeNull();
 		thief.close();
@@ -227,6 +250,7 @@ describe("사진", () => {
 	});
 });
 
+// 서버가 끊을 때 쓰는 닫힘 코드(CLOSE.*)로 화면이 이유를 알고 로그인 화면에 안내한다
 describe("연결 끊기", () => {
 	it("로그아웃하면 그 세션의 연결이 4001로 끊긴다", async () => {
 		const cookie = await signup("kick_logout");
@@ -245,6 +269,7 @@ describe("연결 끊기", () => {
 	it("로그인 시간이 지나면 4002로 끊긴다", async () => {
 		const cookie = await signup("kick_expired");
 		// 이 세션이 1.5초 뒤에 끝나도록 저장소 값을 바꾼다
+		// (계정·세션은 이름이 "main"인 Auth Durable Object 하나에 모두 들어 있다)
 		const auth = env.Auth.get(env.Auth.idFromName("main"));
 		await runInDurableObject(auth, async (_instance, state) => {
 			state.storage.sql.exec(
@@ -255,6 +280,7 @@ describe("연결 끊기", () => {
 		const a = await connect(cookie);
 		await sleep(1700);
 		// 알람이 아직 안 돌았으면 지금 돌린다
+		// (Chat 방은 세션 만료 시각에 맞춰 알람을 걸어 두고, 알람에서 만료된 연결을 끊는다)
 		await runDurableObjectAlarm(env.Chat.get(env.Chat.idFromName("main")));
 		expect((await a.closed()).code).toBe(CLOSE.expired);
 		expect((await call("/api/me", { cookie })).status).toBe(401);

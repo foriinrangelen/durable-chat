@@ -1,18 +1,79 @@
 /*
  * 강의 스태프 채팅 디자인
  * 참고: 보라색 오로라 배경, 남색 포인트, 크게 둥근 흰 카드, 알약 버튼, SUIT 글꼴
+ *
+ * ──────────────────────────────────────────────────────────────
+ * 이 파일 하나가 앱 전체 스타일이다 (UI 라이브러리 없음, CSS 모듈/빌드 없음).
+ * public/index.html 이 /styles.css 로 그대로 불러온다.
+ * 클래스 이름은 src/client/*.tsx 의 className 과 1:1로 맞물리므로,
+ * 이름을 바꿀 때는 src/client 를 함께 검색한다.
+ *
+ * [파일 순서] 위에서 아래로 대략 이렇게 놓여 있다.
+ *   1. 디자인 토큰(:root 변수) + 기본 리셋
+ *   2. 틀: 맨 위 바(.topbar), 무대(.stage), 오로라 배경, 스피너
+ *   3. 공통 부품: 카드, 버튼(.btn/.icon-btn/.link-btn), 입력(.input), 안내(.notice), 태그, 빈 상태
+ *   4. 로그인(.auth)
+ *   5. 모달 / 옆에서 나오는 시트(.modal, <dialog> 사용)
+ *   6. 알림 토스트(.toasts/.toast)
+ *   7. 펼침 메뉴(.menu-pop), 탭(.seg)
+ *   8. 채팅방 배치(.room-grid) + 왼쪽 고정 메시지 패널(.panel/.item-card/.pin-item)
+ *   9. 가운데 채팅: 상태 줄(.room-toolbar), 메시지 목록(.messages), 말풍선(.msg),
+ *      입력창(.composer), 멘션, 검색, 사진, 끌어다 놓기, 말풍선 도구 막대(.tools)
+ *  10. 화면 전환(.view) + 잡다한 공통
+ *  11. 관리자 페이지: 왼쪽 메뉴, 대시보드(KPI, 막대그래프), 사용자 표
+ *  12. 방 목록 / 방 관리 창 / 방 만들기(로고 올리기) — 나중에 추가된 화면
+ *  13. 반응형 덮어쓰기 (900px, 991px, 575px) — 파일 맨 끝
+ *  (관리자 쪽 반응형 규칙 일부는 11번 구역 안에 따로 있다)
+ *
+ * [디자인 토큰] :root 변수
+ *   - 색: --primary(#41539b) 가 로고 남색(파란색)이며 버튼·내 말풍선·포커스 등 포인트 색이다.
+ *         index.html 의 theme-color 도 같은 값이다. -600/-700 은 진하게(hover), -200/-100/-50 은 옅게(배경·테두리).
+ *         --violet 계열은 오로라·토스트 버튼 글자에만 쓴다.
+ *         --gray-25 ~ --gray-900 는 회색 단계, --red/--green/--amber 는 위험/성공/고정·주의 표시.
+ *   - 둥글기: --radius-xl 14px(카드·모달) / -lg 12px(목록 카드·표) / -md 10px / -sm 8px.
+ *         단, 버튼·입력 등 상당수는 변수 대신 8px·10px 를 직접 적어 두었다.
+ *   - 그림자: --shadow-soft(살짝 뜬 것) / --shadow-card(카드 기본) / --shadow-pop(모달·로그인 카드처럼 크게 뜬 것).
+ *   - 글꼴: --font = SUIT Variable (index.html 에서 jsDelivr CDN 으로 불러옴), 없으면 시스템 한글 글꼴.
+ *
+ * [화면 폭 기준(breakpoint)]
+ *   - 1240px 이하: 채팅방 세로 칸·대시보드 KPI 칸을 조금 좁힌다.
+ *   - 1200px 이상 / 992px 이상: 채팅방 칸 수. CSS가 아니라 room.tsx 의 useMediaQuery 가
+ *       .room-grid 에 wide / three 클래스를 붙여서 정한다 (992px 이상 2칸, 1200px 이상 3칸).
+ *   - 991px 이하: 관리자 왼쪽 메뉴를 위쪽 가로 메뉴로, 오로라를 낮게.
+ *   - 900px 이하: 맨 위 바 버튼을 아이콘만 남긴다.
+ *   - 860px 이하: 사용자 표를 한 줄씩 쌓는 카드 모양으로.
+ *   - 575px 이하: 휴대폰. 여백·글자 크기를 줄이고 라벨을 숨긴다 (파일 맨 끝 큰 묶음).
+ *   - (hover: none): 터치 화면. 마우스 올림이 없으므로 hover 로만 보이던 것을 바꾼다.
+ *   - prefers-reduced-motion: 움직임 줄이기를 켠 사용자에게는 오로라 애니메이션을 켜지 않는다.
+ *
+ * [이름 규칙]
+ *   - 소문자-하이픈. BEM 은 쓰지 않는다. 부품 이름이 앞말이 된다 (room-, admin-, chart-, hbar-, logo-drop- ...).
+ *   - 변형·상태는 클래스를 하나 더 붙인다: .btn.primary, .btn.sm, .modal.lg, .msg.mine,
+ *     .status.on, .item-card.fresh, .invalid, .error, .uploading 등.
+ *   - 상태를 속성으로 나타내는 곳도 있다: [aria-selected="true"](탭), [open](dialog), [hidden](화면 전환).
+ *
+ * [z-index 층] 숫자가 클수록 위.
+ *   1 무대 내용(.stage-inner, 오로라 위) / 2 맨 위 바, 말풍선 도구 막대, 그래프 말풍선
+ *   5 멘션 자동완성 / 6 끌어다 놓기 안내 / 20 펼침 메뉴 / 1000 토스트.
+ *   모달은 <dialog>.showModal() 이라 브라우저 최상위 층(top layer)에 떠서 z-index 와 무관하다.
+ * ──────────────────────────────────────────────────────────────
  */
 
+/* ========== 디자인 토큰 ========== */
+
 :root {
+	/* 포인트 남색 (로고 색) */
 	--primary: #41539b;
 	--primary-600: #394987;
 	--primary-700: #2f3d72;
 	--primary-200: #c3cbec;
 	--primary-100: #dfe4f6;
 	--primary-50: #eef1fb;
+	/* 보라 (오로라, 토스트 버튼 글자) */
 	--violet: #5b3fd9;
 	--violet-300: #c7b8ff;
 
+	/* 회색 단계 */
 	--gray-25: #fcfcfd;
 	--gray-50: #f9fafb;
 	--gray-100: #f3f4f6;
@@ -25,6 +86,7 @@
 	--gray-800: #1f2937;
 	--gray-900: #18181b;
 
+	/* 의미 색: 빨강=위험·오류, 초록=접속·성공, 노랑=고정 메시지·나를 부름·연결 중 */
 	--red: #e5484d;
 	--red-600: #cd2b31;
 	--red-50: #feeced;
@@ -36,18 +98,23 @@
 	--amber-700: #9a6200;
 	--amber-50: #fff6e3;
 
+	/* 모서리 둥글기 */
 	--radius-xl: 14px;
 	--radius-lg: 12px;
 	--radius-md: 10px;
 	--radius-sm: 8px;
 
+	/* 그림자: soft(살짝) < card(카드) < pop(모달처럼 크게 뜸) */
 	--shadow-soft: 0 5px 17px rgba(175, 182, 199, 0.3);
 	--shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 30px rgba(105, 98, 180, 0.08);
 	--shadow-pop: 0 24px 64px rgba(30, 27, 75, 0.2);
 
+	/* 글꼴: SUIT 가 안 불러와지면 시스템 한글 글꼴로 */
 	--font: "SUIT Variable", "SUIT", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
 		"Malgun Gothic", "Noto Sans KR", sans-serif;
 }
+
+/* ========== 기본 리셋 ========== */
 
 *,
 *::before,
@@ -99,6 +166,8 @@ b {
 }
 
 /* ========== 틀: 머리글 + 오로라 무대 ========== */
+/* 화면 구조: .shell(세로 flex, 높이 100%) 안에 .topbar(고정 높이) + .stage(남은 높이 전부).
+   .stage 안에 .aurora(배경 장식) 와 .stage-inner(실제 내용)가 겹쳐 있다. */
 
 .shell {
 	display: flex;
@@ -106,6 +175,7 @@ b {
 	height: 100%;
 }
 
+/* 맨 위 흰 바. z-index 2 로 아래 무대(오로라)보다 위에 둔다 */
 .topbar {
 	position: relative;
 	z-index: 2;
@@ -142,6 +212,7 @@ b {
 	color: var(--gray-600);
 }
 
+/* 채팅방 안에서 맨 위 바 왼쪽: 방 로고 | 구분선 | 방 이름 */
 .room-brand {
 	display: flex;
 	align-items: center;
@@ -182,6 +253,8 @@ b {
 	white-space: nowrap;
 }
 
+/* 무대 자체는 스크롤하지 않는다. 스크롤은 안쪽(.messages, .panel-body, .view.scroll 등)이 맡는다.
+   min-height: 0 은 flex 자식이 내용 높이만큼 늘어나지 않고 줄어들 수 있게 하는 장치다 (아래 곳곳에 같은 이유로 쓴다) */
 .stage {
 	position: relative;
 	flex: 1;
@@ -189,10 +262,12 @@ b {
 	overflow: hidden;
 }
 
+/* 로그인처럼 가운데 카드 하나만 있는 화면은 무대 전체가 스크롤한다 */
 .stage-auth {
 	overflow-y: auto;
 }
 
+/* 내용 영역. z-index 1 로 오로라(absolute) 위에 올리고, 최대 폭 1400px 가운데 정렬 */
 .stage-inner {
 	position: relative;
 	z-index: 1;
@@ -204,7 +279,9 @@ b {
 	padding: 22px 24px 24px;
 }
 
-/* 오로라: 보라색 빛 덩어리 세 개를 흐리게 겹친다 */
+/* 오로라: 보라색 빛 덩어리 세 개를 흐리게 겹친다
+   (index.tsx 의 .aurora 안 <span> 3개. 위쪽 230px 띠만 칠하고, 로그인 화면에서는 전체를 칠한다.
+    pointer-events: none 이라 클릭을 가로채지 않는다) */
 .aurora {
 	position: absolute;
 	inset: 0 0 auto 0;
@@ -263,6 +340,8 @@ b {
 	background: linear-gradient(to bottom, rgba(249, 250, 251, 0) 55%, rgba(249, 250, 251, 0.85) 100%);
 }
 
+/* 오로라가 천천히 움직이는 효과. 운영체제에서 "움직임 줄이기"를 켠 사용자에게는 아예 켜지 않는다
+   (no-preference 일 때만 animation 을 준다) */
 @media (prefers-reduced-motion: no-preference) {
 	.aurora span:nth-child(1) {
 		animation: drift 14s ease-in-out infinite alternate;
@@ -286,6 +365,7 @@ b {
 	}
 }
 
+/* 가운데 정렬 상자 (불러오는 중 스피너 등) */
 .center {
 	flex: 1;
 	display: flex;
@@ -293,6 +373,8 @@ b {
 	justify-content: center;
 }
 
+/* 불러오는 중 빙글빙글. 기본은 오로라 위에 쓰는 흰색이고,
+   .small(작게) / .dark·.violet(흰 바탕용 남색) / 연결 끊김 안내용 노랑은 아래에서 덮어쓴다 */
 .spinner {
 	width: 28px;
 	height: 28px;
@@ -310,6 +392,7 @@ b {
 
 /* ========== 공통: 카드, 버튼, 입력 ========== */
 
+/* 흰 카드: 패널, 채팅 카드, 로그인 카드, 관리자 화면 등 거의 모든 상자의 바탕 */
 .card {
 	background: #fff;
 	border: 1px solid var(--gray-200);
@@ -317,6 +400,8 @@ b {
 	box-shadow: var(--shadow-card);
 }
 
+/* 버튼. 색은 .primary / .secondary / .danger / .danger-outline,
+   크기는 .sm(34px) / 기본(44px) / .lg(52px), 폭 꽉 채우기는 .block 을 함께 붙인다 */
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -337,6 +422,7 @@ b {
 		box-shadow 0.15s;
 }
 
+/* 키보드로 이동했을 때만(focus-visible) 옅은 남색 테두리. 마우스 클릭 때는 테두리가 생기지 않는다 */
 .btn:focus-visible,
 .icon-btn:focus-visible,
 .tool:focus-visible,
@@ -417,6 +503,7 @@ b {
 	width: 100%;
 }
 
+/* 아이콘만 있는 네모 버튼 (닫기, 검색 등) */
 .icon-btn {
 	display: inline-flex;
 	align-items: center;
@@ -438,6 +525,7 @@ b {
 	color: var(--gray-900);
 }
 
+/* 글자처럼 보이는 버튼 ("회원가입" 같은 링크 모양) */
 .link-btn {
 	padding: 2px 4px;
 	border: 0;
@@ -450,6 +538,10 @@ b {
 .link-btn:hover {
 	text-decoration: underline;
 }
+
+/* ---------- 입력 칸 ----------
+   구조: .field-label → .input-wrap( .input-icon + .input + .input-suffix ) → .field-error / .field-help.
+   .input-wrap.invalid 또는 .input.invalid 면 빨간 테두리. */
 
 .form {
 	display: flex;
@@ -496,6 +588,8 @@ b {
 	padding-left: 42px;
 }
 
+/* 오른쪽 버튼(비밀번호 보기 등)이 있으면 글자가 버튼 밑으로 들어가지 않게 오른쪽을 비운다.
+   :has() 는 "다음에 .input-suffix 가 오는 .input" 을 고르기 위해 쓴다 */
 .input-wrap .input-suffix + .input,
 .input-wrap .input:has(+ .input-suffix) {
 	padding-right: 46px;
@@ -577,6 +671,7 @@ b {
 	white-space: nowrap;
 }
 
+/* 안내 상자. 기본은 남색, .error 빨강, .ok 초록 (.ok 는 조금 아래에 있다) */
 .notice {
 	display: flex;
 	align-items: flex-start;
@@ -632,7 +727,7 @@ b {
 	color: var(--green-700);
 }
 
-/* 태그 */
+/* 태그 (알약 모양 작은 표시: .open 공개, .pin 고정, .admin 관리자, .me 나) */
 .tag {
 	display: inline-flex;
 	align-items: center;
@@ -667,6 +762,7 @@ b {
 	color: var(--primary);
 }
 
+/* 목록이 비었을 때 가운데 안내 (.empty-icon + 문구) */
 .empty {
 	padding: 36px 12px;
 	text-align: center;
@@ -687,6 +783,7 @@ b {
 	color: var(--primary);
 }
 
+/* 확인 창 등에서 원래 메시지를 인용해 보여 주는 회색 상자 */
 .quote {
 	display: flex;
 	flex-direction: column;
@@ -702,6 +799,8 @@ b {
 }
 
 /* ========== 로그인 ========== */
+/* 로그인·회원가입 카드. 오로라가 무대 전체를 칠하는 .stage-auth 안에 들어간다.
+   로그인 화면은 특정 방이 아니므로 방 로고·설명은 넣지 않는다. */
 
 .auth {
 	flex: 1;
@@ -735,6 +834,10 @@ b {
 }
 
 /* ========== 모달 / 시트 ========== */
+/* ui.tsx 의 Modal 이 <dialog class="modal"> 을 showModal() 로 연다.
+   브라우저 최상위 층(top layer)에 뜨므로 z-index 가 필요 없고, 뒤 화면은 ::backdrop 이 덮는다.
+   크기: .sm 420px / 기본 520px / .lg 640px.
+   .place-left / .place-right 는 화면 옆에서 미끄러져 나오는 시트(좁은 화면의 고정 목록 등). */
 
 .modal {
 	width: min(520px, calc(100vw - 32px));
@@ -749,6 +852,7 @@ b {
 	flex-direction: column;
 }
 
+/* display: flex 를 [open] 일 때만 준다. .modal 에 바로 주면 닫힌 dialog 도 보이게 된다 */
 .modal[open] {
 	display: flex;
 	animation: pop 0.18s ease-out;
@@ -833,6 +937,7 @@ b {
 	gap: 6px;
 }
 
+/* 머리·발은 고정, 내용이 길면 몸통만 스크롤 */
 .modal-body {
 	flex: 1;
 	min-height: 0;
@@ -865,6 +970,10 @@ b {
 }
 
 /* ========== 알림(토스트) ========== */
+/* 화면 아래 가운데에 잠깐 뜨는 알림. z-index 1000 으로 가장 위 층(모달 제외).
+   묶음(.toasts)은 클릭을 통과시키고, 알림 하나(.toast)만 클릭을 받는다.
+   알림에 동작(action)이 있으면 오른쪽에 .toast-action 버튼이 붙는다.
+   위치(bottom)는 채팅 입력창을 가리지 않도록 그 위로 잡았다. */
 
 .toasts {
 	position: fixed;
@@ -896,6 +1005,7 @@ b {
 	animation: pop 0.2s ease-out;
 }
 
+/* 버튼 없는 알림은 오른쪽 여백을 왼쪽과 비슷하게 */
 .toast:not(:has(.toast-action)) {
 	padding-right: 20px;
 }
@@ -929,6 +1039,8 @@ b {
 }
 
 /* ========== 펼침 메뉴 ========== */
+/* 버튼 아래로 열리는 작은 메뉴 (맨 위 바의 내 메뉴, 방 메뉴 등).
+   .menu 가 기준점(relative), .menu-pop 이 그 오른쪽 아래에 absolute 로 뜬다. z-index 20. */
 
 .menu {
 	position: relative;
@@ -970,6 +1082,7 @@ b {
 }
 
 /* ========== 탭(구간 선택) ========== */
+/* 회색 바탕 위에 같은 폭 버튼을 나란히. 고른 버튼은 aria-selected="true" 로 흰 바탕이 된다 */
 
 .seg {
 	display: grid;
@@ -1011,6 +1124,11 @@ b {
 }
 
 /* ========== 채팅방 배치 ========== */
+/* 칸 수는 room.tsx 의 useMediaQuery 가 클래스로 정한다 (CSS 미디어쿼리가 아님).
+     .room-grid             : 991px 이하, 채팅 한 칸 (고정 목록은 옆에서 나오는 시트로)
+     .room-grid.wide        : 992px 이상, [고정 목록 | 채팅]
+     .room-grid.wide.three  : 1200px 이상, [고정 목록 | 채팅 | 새 기능 자리]
+   minmax(0, 1fr) 은 긴 메시지가 있어도 가운데 칸이 밀려 넓어지지 않게 한다. */
 
 .room-grid {
 	flex: 1;
@@ -1029,6 +1147,7 @@ b {
 	grid-template-columns: 280px minmax(0, 1fr) 300px;
 }
 
+/* 1240px 이하에서는 양옆 칸을 조금 좁혀 가운데 채팅 폭을 지킨다 */
 @media (max-width: 1240px) {
 	.room-grid.wide {
 		grid-template-columns: 260px minmax(0, 1fr);
@@ -1040,6 +1159,7 @@ b {
 	}
 }
 
+/* 오른쪽 "새 기능 자리" 칸: 회색 아이콘, "준비 중" 표시, 점선 빈 상자 */
 .title-icon.extra {
 	background: var(--gray-100);
 	color: var(--gray-500);
@@ -1066,6 +1186,10 @@ b {
 	font-size: 13.5px;
 	text-align: center;
 }
+
+/* ---------- 왼쪽 패널 (고정된 메시지 목록) ----------
+   .panel(.card) = .panel-head(제목 줄) + .panel-body(스크롤되는 목록).
+   좁은 화면에서는 같은 목록이 Modal(place-left) 시트 안에 들어간다. */
 
 .panel {
 	min-height: 0;
@@ -1177,6 +1301,7 @@ b {
 	color: var(--gray-400);
 }
 
+/* 긴 글은 세 줄까지만 보이고 … 로 자른다 */
 .clamp-3 {
 	display: -webkit-box;
 	-webkit-line-clamp: 3;
@@ -1184,6 +1309,8 @@ b {
 	overflow: hidden;
 }
 
+/* 고정 메시지 한 개: 카드 전체는 "그 메시지로 이동" 버튼, 오른쪽 위 .unpin 은 고정 해제 버튼.
+   버튼 안에 버튼을 넣을 수 없어서 .unpin 을 카드 밖에 두고 absolute 로 겹쳐 놓았다 */
 .pin-item {
 	position: relative;
 }
@@ -1200,6 +1327,7 @@ b {
 	height: 30px;
 }
 
+/* 방금 고정된 메시지는 잠깐 노랗게 반짝인다 */
 .item-card.pin.fresh {
 	border-color: var(--amber);
 	animation: fresh 1.8s ease-out;
@@ -1216,6 +1344,8 @@ b {
 }
 
 /* ========== 가운데: 상태 줄 + 채팅 ========== */
+/* .chat-col = .room-toolbar(연결 상태·접속자·버튼) + .chat-card
+   .chat-card(.card) = .conn-banner(끊겼을 때만) + .messages(스크롤) + .composer(입력창) */
 
 .chat-col {
 	min-height: 0;
@@ -1224,6 +1354,7 @@ b {
 	gap: 12px;
 }
 
+/* 반투명 흰 상태 줄. 오로라 위에 떠 있어서 backdrop-filter 로 뒤를 살짝 흐린다 */
 .room-toolbar {
 	flex-shrink: 0;
 	display: flex;
@@ -1247,6 +1378,7 @@ b {
 	min-width: 0;
 }
 
+/* 연결 상태: 기본은 "연결 중"(노란 점 깜빡임), .on 이면 "연결됨"(초록 점) */
 .status {
 	display: inline-flex;
 	align-items: center;
@@ -1292,6 +1424,7 @@ b {
 	white-space: nowrap;
 }
 
+/* 맨 위 바 오른쪽의 내 계정 버튼 (누르면 펼침 메뉴) */
 .user-chip {
 	display: inline-flex;
 	align-items: center;
@@ -1315,6 +1448,7 @@ b {
 	color: var(--gray-900);
 }
 
+/* 숫자 배지 (기본 회색, .amber 는 좁은 화면 "고정" 버튼의 고정 메시지 수, .red 빨강 강조) */
 .count-badge {
 	min-width: 22px;
 	height: 22px;
@@ -1344,6 +1478,7 @@ b {
 	overflow: hidden;
 }
 
+/* 메시지 목록. 채팅 화면에서 실제로 스크롤되는 곳이 여기다 */
 .messages {
 	flex: 1;
 	min-height: 0;
@@ -1359,6 +1494,7 @@ b {
 	margin-top: auto;
 }
 
+/* 입력창. .composer-box 가 테두리 상자이고, 안의 칸에 포커스가 가면(:focus-within) 남색 테두리 */
 .composer {
 	flex-shrink: 0;
 	padding: 12px 16px 16px;
@@ -1440,6 +1576,8 @@ b {
 }
 
 /* 멘션 자동완성 */
+/* @ 를 치면 입력창 바로 위로 뜨는 사람 목록. .composer 를 기준점으로 삼고 z-index 5.
+   키보드로 고른 줄은 .active */
 .composer {
 	position: relative;
 }
@@ -1489,6 +1627,9 @@ b {
 }
 
 /* 말풍선 */
+/* 구조: .msg > .name(보낸 사람) + .line( .stack(.bubble / .msg-photo) + .time + .tools )
+   상대 메시지는 왼쪽, .mine(내 메시지)은 오른쪽 남색. .pinned 고정됨(노란 테두리),
+   .system 은 서버가 보낸 시스템 메시지(role "system")로, 가운데 회색 알약 */
 .msg {
 	display: flex;
 	flex-direction: column;
@@ -1508,6 +1649,7 @@ b {
 	margin: 0 0 5px 2px;
 }
 
+/* 최대 76%: 남는 옆 자리에 도구 막대(.tools)가 뜬다. 휴대폰에서는 88% (파일 끝) */
 .msg .line {
 	position: relative;
 	display: flex;
@@ -1516,6 +1658,7 @@ b {
 	max-width: 76%;
 }
 
+/* pre-wrap: 줄바꿈을 그대로 보이게. overflow-wrap: anywhere: 긴 주소·영문이 말풍선을 뚫고 나가지 않게 */
 .msg .bubble {
 	padding: 10px 15px;
 	border: 1px solid var(--gray-200);
@@ -1597,6 +1740,7 @@ b {
 }
 
 /* 수정됨 표시 */
+/* (.msg .time 은 위 말풍선 구역에도 있다. 여기서는 "수정됨"과 시각을 한 줄로 놓는 부분만 더한다) */
 .msg .time {
 	display: inline-flex;
 	align-items: center;
@@ -1617,6 +1761,7 @@ b {
 }
 
 /* 대화 검색 */
+/* 검색 창(Modal) 안의 입력·결과 목록. 기본 .search-box 모양은 관리자 구역에 있고 여기서는 덮어쓴다 */
 .search-btn {
 	color: var(--gray-500);
 }
@@ -1703,6 +1848,7 @@ b {
 	overflow-wrap: anywhere;
 }
 
+/* 검색어와 일치한 글자 형광펜 */
 mark {
 	padding: 0 1px;
 	border-radius: 4px;
@@ -1746,6 +1892,7 @@ mark {
 	box-shadow: 0 0 0 2px var(--amber);
 }
 
+/* 사진을 눌렀을 때 크게 보는 창(Modal) 안 */
 .photo-view {
 	display: flex;
 	flex-direction: column;
@@ -1826,6 +1973,7 @@ mark {
 }
 
 /* 끌어다 놓기 */
+/* 사진 파일을 채팅 카드 위로 끌어오면 전체를 덮는 점선 안내. z-index 6, 클릭은 통과 */
 .chat-card {
 	position: relative;
 }
@@ -1890,6 +2038,8 @@ mark {
 /* 말풍선 위 모서리에 떠 있는 도구 막대 (자리를 차지하지 않음) */
 /* 말풍선 옆(세로 가운데)에 띄운다. 위에 띄우면 보낸 사람 이름을 가렸다
    (.line은 최대 76%라 옆에 버튼이 들어갈 자리가 남는다) */
+/* 평소에는 투명 + 클릭 불가, 말풍선에 마우스를 올리거나 키보드 포커스가 들어오면 나타난다.
+   display:none 대신 opacity 를 써서 Tab 키로도 버튼에 닿을 수 있게 했다 */
 .tools {
 	position: absolute;
 	top: 50%;
@@ -1954,6 +2104,7 @@ mark {
 }
 
 /* 터치 화면: 버튼 대신 말풍선을 누르면 동작 시트 */
+/* (hover: none) = 마우스 올림이 없는 기기. room.tsx 의 isTouch() 도 같은 조건으로 판단한다 */
 @media (hover: none) {
 	.tools {
 		display: none;
@@ -1965,6 +2116,9 @@ mark {
 }
 
 /* ========== 화면 전환 (채팅 / 관리자) ========== */
+/* 화면 하나 = .view. 안 보이는 화면은 hidden 속성을 붙인다.
+   .view 에 display:flex 를 주면 브라우저 기본 [hidden]{display:none} 이 덮이므로, 아래에서 다시 none 으로 되돌린다.
+   (이 구역 뒤쪽의 .auth-notice, code, .center.pad, .spinner.dark 는 여러 화면이 함께 쓰는 잡다한 규칙이다) */
 
 .view {
 	flex: 1;
@@ -2007,6 +2161,9 @@ code {
 }
 
 /* ========== 관리자 페이지 ========== */
+/* admin.tsx. 왼쪽 메뉴(.admin-nav) + 오른쪽 카드(.admin-page = .admin-head + .admin-body).
+   순서: 배치 → 대시보드(KPI, 날짜별 막대그래프, 방별 가로 막대, 목록) → 관리자 반응형
+        → 통계 상자(.stat) → 검색 칸 → 사용자 표(.user-table/.user-row) → 비밀 코드 상자 → 860px 표 접기 */
 
 /* 왼쪽 메뉴 + 오른쪽 내용 */
 .admin-layout {
@@ -2019,6 +2176,8 @@ code {
 	margin: 0 auto;
 }
 
+/* sticky: 오른쪽 내용을 길게 스크롤해도 왼쪽 메뉴는 스크롤 영역(.view.scroll) 맨 위에 붙어 따라온다.
+   (부모 grid 가 align-items: start 여야 메뉴 높이가 늘어나지 않아 sticky 가 동작한다) */
 .admin-nav {
 	position: sticky;
 	top: 0;
@@ -2094,6 +2253,8 @@ code {
 }
 
 /* 대시보드 */
+/* 맨 위 숫자 상자 5개(.kpis). 1240px 이하 3칸, 575px 이하 2칸.
+   onClick 이 있는 상자는 <button class="stat kpi clickable"> 로 그려져 누를 수 있다 */
 .kpis {
 	display: grid;
 	grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -2160,6 +2321,10 @@ code {
 }
 
 /* 날짜별 막대그래프 */
+/* 차트 라이브러리 없이 div 로 그린다. 막대 높이는 admin.tsx 가 style 로 넣는다.
+   --chart-h 는 이 그래프 안에서만 쓰는 높이 변수 (휴대폰에서 150px 로 줄인다).
+   왼쪽 padding 34px 는 눈금 숫자(.chart-tick)가 들어갈 자리다.
+   칸 수 14 = 최근 14일 (admin.tsx 의 날짜 수와 맞춰야 한다) */
 .chart {
 	--chart-h: 180px;
 	display: flex;
@@ -2281,6 +2446,7 @@ code {
 }
 
 /* 방별 가로 막대 */
+/* 한 줄 = 이름·숫자(.hbar-label) + 회색 길(.hbar-track) 안의 남색 채움(.hbar-fill, 폭은 style 로 %) */
 .hbars {
 	display: flex;
 	flex-direction: column;
@@ -2403,6 +2569,7 @@ code {
 	font-size: 12.5px;
 }
 
+/* 화면에는 안 보이고 화면 낭독기만 읽는 내용 (막대그래프와 같은 숫자를 담은 표 등) */
 .sr-only {
 	position: absolute;
 	width: 1px;
@@ -2415,6 +2582,7 @@ code {
 	border: 0;
 }
 
+/* ---------- 관리자 대시보드 반응형 ---------- */
 @media (max-width: 1240px) {
 	.kpis {
 		grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2464,6 +2632,8 @@ code {
 		visibility: hidden;
 	}
 }
+
+/* ---------- 관리자 공통: 본문, 통계 상자, 검색 칸, 사용자 표 ---------- */
 
 .admin-body {
 	display: flex;
@@ -2516,6 +2686,7 @@ code {
 	gap: 12px;
 }
 
+/* 돋보기 아이콘 + 입력 칸 묶음. 관리자 표 위와 대화 검색 창(search.tsx)에서 함께 쓴다 */
 .search-box {
 	display: flex;
 	align-items: center;
@@ -2550,6 +2721,8 @@ code {
 	outline: none;
 }
 
+/* 사용자 표. <table> 이 아니라 grid 줄(.user-row)을 쌓은 것이라 860px 이하에서 카드처럼 접을 수 있다.
+   첫 줄 .head 가 머리글. 칸 폭은 .user-row 의 grid-template-columns 한 곳에서 정한다 */
 .user-table {
 	border: 1px solid var(--gray-200);
 	border-radius: var(--radius-lg);
@@ -2636,6 +2809,7 @@ code {
 	color: var(--gray-500);
 }
 
+/* 비밀번호 초기화 후 한 번만 보여 주는 임시 비밀번호. user-select: all 로 한 번 눌러 전체 선택 */
 .secret-box {
 	display: flex;
 	align-items: center;
@@ -2658,6 +2832,8 @@ code {
 	user-select: all;
 }
 
+/* 860px 이하: 표 머리글을 숨기고 한 사람을 세로로 쌓은 카드로.
+   각 칸 앞에 data-label 값("가입", "마지막 로그인" 등)을 ::before 로 붙여 머리글 대신 보여 준다 */
 @media (max-width: 860px) {
 	.user-row.head {
 		display: none;
@@ -2688,9 +2864,15 @@ code {
 }
 
 /* ========== 좁은 화면 ========== */
+/* (주의: 이 제목 바로 아래는 좁은 화면 전용이 아니다. 나중에 추가된 방 목록·방 관리 화면의
+    기본 스타일이 먼저 오고, 실제 좁은 화면 덮어쓰기는 파일 맨 끝 "반응형 덮어쓰기" 구역에 있다) */
 
 /* ---------- 맨 위 바 제목, 방 목록, 방 관리 ---------- */
+/* rooms.tsx: 방 목록(.rooms-page/.room-rows/.room-row), 방 관리 창(.manage-*),
+   방 만들기·고치기 모달의 로고 올리기(.logo-drop), 맨 위 바 미리보기(.topbar-preview).
+   admin.tsx: 전체 관리자용 방 표(.room-admin-row). */
 
+/* 맨 위 바 왼쪽 제목 (방 목록·관리자 화면처럼 방 로고가 없는 화면) */
 .page-title {
 	display: flex;
 	align-items: center;
@@ -2724,6 +2906,7 @@ code {
 	color: var(--gray-500);
 }
 
+/* 맨 위 바의 남색 테두리 버튼 (900px 이하에서는 글자를 숨기고 아이콘만) */
 .bar-btn {
 	height: 40px;
 	border-color: var(--primary-100);
@@ -2735,11 +2918,15 @@ code {
 	border-color: var(--primary-100);
 }
 
+/* 방 목록·관리자처럼 길게 스크롤하는 화면 */
 .view.scroll {
 	overflow-y: auto;
 	/* 스크롤바 자리를 늘 비워 둬서, 내용 길이가 바뀌어도 화면이 좌우로 움직이지 않게 */
 	scrollbar-gutter: stable both-edges;
+	/* 끝까지 스크롤해도 바깥(페이지 전체)이 따라 튕기지 않게 */
 	overscroll-behavior: contain;
+	/* .stage-inner 의 안쪽 여백만큼 음수 margin 으로 밖으로 넓히고 같은 값을 padding 으로 되돌린다.
+	   그래야 스크롤바가 무대 가장자리에 붙고 카드 그림자도 잘리지 않는다 (575px 이하는 값이 다르다) */
 	margin: -22px -24px -24px;
 	padding: 22px 24px 24px;
 }
@@ -2777,6 +2964,7 @@ code {
 	overflow: hidden;
 }
 
+/* 한 줄 = .room-row-main(눌러서 입장하는 큰 버튼: 로고·이름·접속 수·화살표) + .room-manage-btn(관리) */
 .room-row {
 	display: flex;
 	align-items: center;
@@ -2827,6 +3015,7 @@ code {
 	color: var(--gray-400);
 }
 
+/* 방 로고 칸. 로고가 없으면 .placeholder 로 방 이름 첫 글자를 보여 준다 */
 .room-logo {
 	flex-shrink: 0;
 	display: grid;
@@ -2961,6 +3150,7 @@ code {
 	color: var(--gray-700);
 }
 
+/* 방 삭제처럼 되돌릴 수 없는 동작을 모아 둔 빨간 테두리 구역 */
 .danger-zone {
 	flex-direction: row;
 	align-items: center;
@@ -3028,6 +3218,8 @@ code {
 }
 
 /* 방 만들기 모달: 큰 상자를 눌러 로고 올리기 */
+/* 상태 클래스: .dragging(파일을 끌어와 올린 중) / .has-logo(로고 있음) / .uploading(올리는 중).
+   .logo-remove(로고 지우기 X)는 버튼 안에 버튼을 못 넣어서 .logo-drop-wrap 기준으로 밖에서 겹친다 */
 .logo-drop-wrap {
 	position: relative;
 }
@@ -3136,6 +3328,7 @@ code {
 	transform: translate(-50%, 0);
 }
 
+/* 터치 화면에는 마우스 올림이 없으니 "눌러서 바꾸기" 안내를 늘 보여 준다 */
 @media (hover: none) {
 	.logo-drop-hint {
 		opacity: 1;
@@ -3164,6 +3357,7 @@ code {
 	color: var(--red-600);
 }
 
+/* 방 설정 창에서 "맨 위 바에 이렇게 보여요" 미리보기. 실제 .room-brand 와 같은 부품(brand-logo 등)을 쓴다 */
 .topbar-preview {
 	display: flex;
 	align-items: center;
@@ -3186,6 +3380,11 @@ code {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+
+/* ========== 반응형 덮어쓰기 ==========
+   파일 맨 끝에 두어야 위의 기본 규칙을 덮어쓸 수 있다 (같은 우선순위면 뒤에 온 규칙이 이긴다).
+   새 규칙을 위쪽에 추가했는데 좁은 화면에서 안 먹으면, 여기서 같은 선택자가 덮고 있는지 먼저 본다.
+   900px → 991px → 575px(휴대폰) 순서. */
 
 /* 좁아지면 맨 위 바에서 방 이름이 먼저 보이게 */
 @media (max-width: 900px) {
@@ -3212,12 +3411,15 @@ code {
 	}
 }
 
+/* 채팅방이 한 칸이 되는 폭(991px 이하)에서는 오로라 띠도 낮춘다 */
 @media (max-width: 991px) {
 	.aurora {
 		height: 190px;
 	}
 }
 
+/* 휴대폰 (575px 이하): 여백을 줄이고, 글자 라벨은 숨겨 아이콘만 남긴다.
+   대략 맨 위 바 → 방 목록 → 방 관리 → 무대·로그인 → 채팅 → 관리자 → 토스트 순서로 모여 있다 */
 @media (max-width: 575px) {
 	.topbar-inner {
 		padding: 10px 12px;
@@ -3258,6 +3460,7 @@ code {
 		padding: 0 8px 0 10px;
 	}
 
+	/* 아래 .stage-inner 의 휴대폰 여백(14px 12px 12px)과 짝을 맞춘 값 */
 	.view.scroll {
 		margin: -14px -12px -12px;
 		padding: 14px 12px 12px;
@@ -3398,6 +3601,7 @@ code {
 		max-width: 88%;
 	}
 
+	/* 휴대폰 입력창이 더 낮으므로 토스트도 내리고, 긴 문구는 줄바꿈한다 */
 	.toasts {
 		bottom: 92px;
 		width: calc(100vw - 24px);

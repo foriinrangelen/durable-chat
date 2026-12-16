@@ -1,3 +1,10 @@
+/**
+ * 채팅방 안에서 여는 두 모달.
+ * - SearchModal: 대화 검색. 검색 요청은 room.tsx가 웹소켓으로 보내고({type:"search"}),
+ *   서버 답(SearchResult)을 result prop으로 다시 넘겨준다. 결과를 누르면 room.tsx가 그 메시지 위치로 이동한다.
+ * - EditModal: 내 메시지 고치기. 저장하면 room.tsx가 {type:"edit"}를 보낸다.
+ *   본인 확인과 24시간 제한은 서버(src/server/chat.ts)가 다시 검사한다.
+ */
 import React, { useEffect, useRef, useState } from "react";
 
 import { type ChatMessage, MAX_MESSAGE_LENGTH, SEARCH_LIMIT } from "../shared";
@@ -5,9 +12,16 @@ import { formatDateTime } from "./format";
 import { previewText } from "./image";
 import { Empty, Icon, Modal } from "./ui";
 
+/**
+ * 서버가 보낸 검색 결과. query는 어떤 검색어에 대한 답인지 맞춰 보는 데 쓴다.
+ * more가 true면 결과가 SEARCH_LIMIT개에서 잘렸다는 뜻이다 (최근 것부터)
+ */
 export type SearchResult = { query: string; results: ChatMessage[]; more: boolean };
 
-/** 검색어 부분을 굵게 */
+/**
+ * 검색어 부분을 굵게 (<mark>로 감싼다). 대소문자는 구분하지 않고, 나오는 곳마다 모두 표시한다.
+ * 글자를 그대로 잘라 붙이므로 HTML로 해석되지 않는다
+ */
 function Highlight({ text, query }: { text: string; query: string }) {
 	if (!query) return <>{text}</>;
 	const lower = text.toLowerCase();
@@ -23,7 +37,13 @@ function Highlight({ text, query }: { text: string; query: string }) {
 	return <>{parts}</>;
 }
 
-/** 대화 검색: 입력을 멈추면 서버에 물어본다 */
+/**
+ * 대화 검색: 입력을 멈추면 서버에 물어본다
+ * - result: 가장 최근에 받은 검색 결과 (모달을 다시 열면 이전 검색어와 결과가 그대로 보인다)
+ * - onSearch: 다듬은 검색어로 서버에 검색을 보낸다 (입력 후 0.25초 쉬면)
+ * - onPick: 결과 하나를 눌렀을 때
+ * - onClose: 닫기
+ */
 export function SearchModal({
 	result,
 	onSearch,
@@ -39,14 +59,17 @@ export function SearchModal({
 	const trimmed = query.trim();
 	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+	// 글자를 칠 때마다 보내지 않도록 0.25초 기다렸다가 보낸다 (debounce).
+	// onSearch는 렌더마다 새로 만들어질 수 있어 일부러 의존성에서 뺐다
 	useEffect(() => {
 		clearTimeout(timer.current);
 		if (trimmed) timer.current = setTimeout(() => onSearch(trimmed), 250);
 		return () => clearTimeout(timer.current);
 	}, [trimmed]);
 
-	// 지금 입력한 검색어에 대한 결과만 보여 준다
+	// 지금 입력한 검색어에 대한 결과만 보여 준다 (앞의 검색어에 대한 답이 늦게 와도 섞이지 않게)
 	const current = result && result.query === trimmed ? result : null;
+	// 검색어는 있는데 그 답이 아직 없으면 "찾는 중"
 	const searching = !!trimmed && !current;
 
 	return (
@@ -99,7 +122,13 @@ export function SearchModal({
 	);
 }
 
-/** 내 메시지 고치기 */
+/**
+ * 내 메시지 고치기
+ * - message: 고칠 메시지 (사진이 있으면 사진은 그대로 두고 설명만 고친다)
+ * - onSave: 내용이 실제로 바뀌었을 때만 다듬은 글로 불린다
+ * - onClose: 닫기 (저장한 뒤에도 불린다)
+ * 사진 없는 메시지를 비우면 저장하지 않고 오류를 보여 준다. Ctrl/⌘+Enter로도 저장된다.
+ */
 export function EditModal({
 	message,
 	onSave,
@@ -112,6 +141,7 @@ export function EditModal({
 	const [content, setContent] = useState(message.content);
 	const [error, setError] = useState("");
 
+	/** 저장 버튼, 폼 제출, Ctrl/⌘+Enter가 같이 쓴다 (버튼에서 부를 때는 이벤트가 없다) */
 	const save = (e?: React.FormEvent) => {
 		e?.preventDefault();
 		const next = content.trim();
@@ -139,6 +169,7 @@ export function EditModal({
 			}
 		>
 			<form className="form" onSubmit={save} noValidate>
+				{/* message.image는 "img/<uuid>.webp" 같은 키라서 앞에 /를 붙이면 서버의 사진 주소가 된다 */}
 				{message.image && (
 					<img className="edit-photo" src={`/${message.image}`} alt="첨부한 사진" />
 				)}

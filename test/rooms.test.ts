@@ -1,10 +1,18 @@
+/**
+ * 여러 채팅방 기능 테스트 (/api/rooms*, /api/admin/rooms, /api/admin/dashboard와 방별 Chat Durable Object).
+ * - 방 목록: 로그인 필요, 기본 방 main, 방 만들기·이름 정리, 만든 사람만 고치기/지우기, 로고 검사
+ * - 방 안: 방마다 메시지 분리, 없는 방 404, 이름 바꾸면 접속자에게 알림, 방 삭제 시 4005로 끊고 사진·로고 삭제,
+ *   로그아웃 시 모든 방 연결 끊기, 계정 삭제 시 방 주인 비우기
+ * - 방 관리자와 전체 관리자: 방 주인(manager)은 그 방에서만 남의 메시지 삭제, 방 관리 화면·관리자 방 목록 권한
+ * - 대시보드: 관리자 전용, 날짜별 메시지 수(tz는 브라우저의 getTimezoneOffset 값, 한국은 -540)
+ */
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { CLOSE, type Room, type RoomSummary } from "../src/shared";
 import { account, call, connect, post, signup } from "./helpers";
 
-/** 1x1 PNG */
+/** 1x1 PNG (서버가 파일 내용으로 형식을 검사하므로 진짜 PNG 데이터) */
 const PNG = Uint8Array.from(
 	atob(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -12,6 +20,7 @@ const PNG = Uint8Array.from(
 	(c) => c.charCodeAt(0),
 );
 
+/** 사진 하나를 올리고 키(img/...)를 돌려준다. 올린 사람만 이 키를 로고·메시지에 쓸 수 있다 */
 async function upload(cookie: string) {
 	const res = await call("/api/upload", {
 		method: "POST",
@@ -22,12 +31,14 @@ async function upload(cookie: string) {
 	return (await res.json<{ image: string }>()).image;
 }
 
+/** 방을 만들고(성공해야 함) 만든 방 정보를 돌려준다 */
 async function createRoom(cookie: string, title: string, logo: string | null = null) {
 	const res = await post("/api/rooms", { title, logo }, { cookie });
 	expect(res.status).toBe(200);
 	return (await res.json<{ room: Room }>()).room;
 }
 
+/** 이 사람이 보는 방 목록 (canEdit은 보는 사람마다 다르다) */
 async function listRooms(cookie: string) {
 	return (await (await call("/api/rooms", { cookie })).json<{ rooms: RoomSummary[] }>()).rooms;
 }
@@ -69,6 +80,7 @@ describe("방 목록", () => {
 		const bLogo = await upload(b);
 		const res = await post("/api/rooms", { title: "남의 로고", logo: bLogo }, { cookie: a });
 		expect(res.status).toBe(400);
+		// 새 로고는 본인이 올린 사진(img/...)이어야 한다. 기본 로고(logo.webp)는 이미 그 로고인 방(main)만 유지할 수 있다
 		expect((await post("/api/rooms", { title: "없는 로고", logo: "logo.webp" }, { cookie: a })).status).toBe(400);
 	});
 
@@ -96,6 +108,7 @@ describe("방 안", () => {
 
 	it("없는 방에는 연결할 수 없다", async () => {
 		const cookie = await signup("nowhere_a");
+		// 서버는 웹소켓을 Chat DO로 넘기기 전에 방 목록에 있는 방인지 확인한다
 		const res = await call("/parties/chat/nosuchroom", { headers: { Upgrade: "websocket" }, cookie });
 		expect(res.status).toBe(404);
 		expect((await call("/api/rooms/nosuchroom", { cookie })).status).toBe(404);
@@ -123,6 +136,7 @@ describe("방 안", () => {
 
 		const res = await post(`/api/rooms/${room.id}/delete`, {}, { cookie: owner });
 		expect(res.status).toBe(200);
+		// 방에 있던 사람은 4005로 끊기고, R2의 메시지 사진과 로고가 지워지고, 목록에서 빠진다
 		expect((await member.closed()).code).toBe(CLOSE.roomDeleted);
 		expect(await env.IMAGES.head(photo)).toBeNull();
 		expect(await env.IMAGES.head(logo)).toBeNull();
@@ -144,6 +158,7 @@ describe("방 안", () => {
 		const owner = await signup("gone_owner");
 		const room = await createRoom(owner, "주인 없는 방");
 		await post("/api/admin/delete", { username: "gone_owner" }, { cookie: admin });
+		// 지운 아이디를 다른 사람이 다시 가입해서 옛 방을 가로채지 못해야 한다
 		const again = await signup("gone_owner"); // 같은 아이디로 다시 가입해도
 		expect((await listRooms(again)).find((r) => r.id === room.id)?.canEdit).toBe(false);
 		expect((await listRooms(admin)).find((r) => r.id === room.id)?.owner).toBeNull();
@@ -161,6 +176,7 @@ describe("방 관리자와 전체 관리자", () => {
 		await staffConn.next("add", (m) => m.message.id === "staff-msg");
 
 		const ownerConn = await connect(owner, room.id);
+		// 방을 만든 사람은 첫 "all"의 me.manager가 true (화면이 남의 메시지에도 삭제 메뉴를 보여 준다)
 		expect((await ownerConn.next("all")).me).toEqual({ name: "mod_owner", admin: false, manager: true });
 		ownerConn.send({ type: "delete", id: "staff-msg" });
 		expect((await staffConn.next("delete")).id).toBe("staff-msg");
@@ -194,6 +210,7 @@ describe("방 관리자와 전체 관리자", () => {
 		const res = await call(`/api/rooms/${room.id}/manage`, { cookie: owner });
 		expect(res.status).toBe(200);
 		const { stats } = await res.json<{ stats: { messages: number; online: string[] } }>();
+		// 새 방이라 메시지는 방금 보낸 1개, 접속자는 만든 사람뿐
 		expect(stats.messages).toBe(1);
 		expect(stats.online).toEqual(["manage_owner"]);
 
@@ -220,9 +237,12 @@ describe("대시보드", () => {
 		const admin = await account("admin");
 		expect((await call("/api/admin/dashboard?tz=-540", { cookie: staff })).status).toBe(403);
 
+		// 메시지를 보내기 전 숫자를 먼저 받아 두고, 보낸 뒤 오늘 칸이 1 늘었는지 비교한다
+		// (같은 파일의 다른 테스트가 main 방에 보낸 메시지도 세지므로 절대값으로는 보지 않는다)
 		const before = await (await call("/api/admin/dashboard?tz=-540", { cookie: admin })).json<{
 			daily: { day: number; count: number }[];
 		}>();
+		// 최근 14일, 마지막 칸이 오늘
 		expect(before.daily).toHaveLength(14);
 
 		const conn = await connect(staff, "main");

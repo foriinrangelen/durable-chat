@@ -1,3 +1,22 @@
+/**
+ * 채팅방 하나를 맡는 Chat Durable Object (partyserver의 Server를 상속).
+ *
+ * - 방마다 인스턴스가 하나다. 인스턴스 이름 = 방 id (Auth DO의 rooms 테이블에 있는 id).
+ *   브라우저는 /parties/chat/<방 id>로 WebSocket을 열고, partyserver가 이 DO로 보낸다.
+ * - 인증은 여기서 하지 않는다. Worker(index.ts)가 쿠키로 세션을 확인한 뒤
+ *   x-chat-user / x-chat-session / x-chat-expires / x-chat-manager 헤더를 덮어써서 넘긴다.
+ *   이 DO는 그 헤더를 믿고 연결 상태(ConnState)에 저장해 둔다.
+ *   (보안: 클라이언트가 같은 이름의 헤더를 보내도 Worker가 덮어쓰므로 흉내 낼 수 없다.
+ *    이 DO로 가는 길은 Worker의 /parties/ 라우트뿐이라 그 확인을 건너뛸 수 없다)
+ * - 메시지는 이 DO의 SQLite messages 테이블에 저장한다. 최근 HISTORY_LIMIT개는 메모리(this.messages)에도
+ *   들고 있다가 새로 들어온 사람에게 바로 보낸다.
+ * - hibernate: true라서 아무도 말하지 않으면 DO가 잠들 수 있다. 그래서 연결별 정보는
+ *   메모리 변수가 아니라 connection.setState()로 저장한다 (잠들었다 깨어나도 남는다).
+ * - 알람: 연결 중 가장 먼저 만료되는 세션 시각에 맞춰 두고, 시간이 되면 그 연결을 4002로 끊는다.
+ * - Worker가 RPC로 부르는 메서드: kick, roomChanged, destroy, stats, dailyCounts, onlineUsers.
+ * - 사진 원본은 R2(env.IMAGES)에 있고, 메시지에는 키만 저장한다. 메시지를 지우면 사진도 R2에서 지운다.
+ * - 끊는 코드(4001~4005)는 shared.ts의 CLOSE 참고.
+ */
 import {
 	type Connection,
 	type ConnectionContext,
@@ -20,6 +39,7 @@ import {
 } from "../shared";
 import { isAdmin } from "./admin";
 
+/** 메모리에 들고 있다가 접속 직후("all") 보내는 최근 메시지 수 */
 const HISTORY_LIMIT = 100;
 /** Worker가 확인한 로그인 아이디를 채팅방 DO에 넘기는 헤더 */
 export const USER_HEADER = "x-chat-user";
@@ -29,8 +49,17 @@ export const EXPIRES_HEADER = "x-chat-expires";
 /** "1"이면 이 방의 방 관리자(만든 사람)나 전체 관리자 */
 export const MANAGER_HEADER = "x-chat-manager";
 
+/**
+ * 연결마다 저장해 두는 정보 (connection.setState). 잠들었다 깨어나도 남는다.
+ * name: 아이디, session: 세션 id(토큰 해시), exp: 세션 만료 시각(ms),
+ * manager: 연결한 순간의 방 관리자 여부 (연결 중에 권한이 바뀌어도 다시 연결할 때까지 그대로)
+ */
 type ConnState = { name: string; session: string; exp: number; manager: boolean };
 
+/**
+ * kick()으로 끊을 연결 고르기. user와 sessions 중 하나에 맞으면 끊는다.
+ * Worker의 kickEverywhere가 모든 방에 같은 값으로 보낸다.
+ */
 export type KickOptions = {
 	/** 이 사람의 연결을 모두 */
 	user?: string;
@@ -38,9 +67,11 @@ export type KickOptions = {
 	sessions?: string[];
 	/** user와 함께 쓸 때, 이 세션은 남긴다 */
 	exceptSession?: string;
+	/** 끊을 때 쓸 코드 (shared.ts의 CLOSE) */
 	code: number;
 };
 
+/** messages 테이블 한 줄 (MESSAGE_COLUMNS로 읽은 모양). ChatMessage와 같은 필드 */
 type MessageRow = {
 	id: string;
 	user: string;
@@ -55,6 +86,7 @@ type MessageRow = {
 	editedAt: number | null;
 };
 
+/** SELECT에 쓰는 컬럼 목록. snake_case 컬럼을 ChatMessage의 camelCase 이름으로 바꿔 읽는다 */
 const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
 	pinned_at AS pinnedAt, pinned_by AS pinnedBy,
 	image, image_w AS imageW, image_h AS imageH, edited_at AS editedAt`;
@@ -66,12 +98,19 @@ const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
  * 방 목록(제목·로고·만든 사람)은 Auth DO가 가지고 있다.
  */
 export class Chat extends Server<Env> {
+	/** 연결이 조용할 때 DO가 잠들 수 있게 (WebSocket Hibernation) */
 	static options = { hibernate: true };
 
+	/** 최근 메시지 HISTORY_LIMIT개 (오래된 것부터). 접속 직후 보내는 용도 */
 	messages: ChatMessage[] = [];
 	/** 방이 지워져 저장소가 비었음 (같은 인스턴스에 늦게 온 요청이 빈 테이블을 읽지 않게) */
 	destroyed = false;
 
+	/**
+	 * DO가 깨어날 때 partyserver가 한 번 부른다.
+	 * 테이블을 만들고 옛 버전이면 컬럼을 더한 뒤(여러 번 실행해도 괜찮음), 최근 메시지를 읽어 둔다.
+	 * Worker는 getServerByName으로 RPC를 부르므로 이 함수가 끝난 뒤에 RPC가 실행된다.
+	 */
 	onStart() {
 		const sql = this.ctx.storage.sql;
 		sql.exec(
@@ -122,8 +161,14 @@ export class Chat extends Server<Env> {
 
 	// ---------- 연결 ----------
 
+	/**
+	 * WebSocket이 열렸을 때. Worker가 넣은 헤더로 누구인지 정하고 연결 상태에 저장한다.
+	 * 본인에게 "all"(최근 메시지·고정 목록·내 권한)을 보내고, 방 전체에 입장 알림과 접속자 목록을 보낸다.
+	 * 마지막으로 세션 만료 알람을 맞춘다.
+	 */
 	async onConnect(connection: Connection<ConnState>, ctx: ConnectionContext) {
 		const name = ctx.request.headers.get(USER_HEADER);
+		// Worker를 거치지 않은 연결은 있을 수 없지만, 혹시 모르니 막는다
 		if (!name) {
 			connection.close(1008, "unauthorized");
 			return;
@@ -131,6 +176,7 @@ export class Chat extends Server<Env> {
 		connection.setState({
 			name,
 			session: ctx.request.headers.get(SESSION_HEADER) ?? "",
+			// 만료 헤더가 없으면 하루 뒤로 (Worker는 항상 넣는다)
 			exp: Number(ctx.request.headers.get(EXPIRES_HEADER)) || Date.now() + 86_400_000,
 			manager: ctx.request.headers.get(MANAGER_HEADER) === "1",
 		});
@@ -160,8 +206,10 @@ export class Chat extends Server<Env> {
 				.map((c) => c.state?.exp ?? Infinity)
 				.filter((exp) => exp > now),
 		);
+		// 연결이 없거나 모두 이미 만료됐으면 맞출 알람이 없다 (Math.min() = Infinity)
 		if (!Number.isFinite(next)) return;
 		const current = await this.ctx.storage.getAlarm();
+		// 이미 더 이른 알람이 있으면 그대로 둔다. 지난 시각의 알람은 새로 맞춘다
 		if (current === null || current > next || current < now) await this.ctx.storage.setAlarm(next);
 	}
 
@@ -179,11 +227,13 @@ export class Chat extends Server<Env> {
 		return count;
 	}
 
+	/** DO 알람 (partyserver가 alarm()을 onAlarm으로 넘긴다): 만료된 연결을 끊고 다음 알람을 맞춘다 */
 	async onAlarm() {
 		this.expireConnections();
 		await this.scheduleExpiry();
 	}
 
+	/** 연결이 닫혔을 때: 퇴장 알림과 접속자 목록 갱신 */
 	onClose(connection: Connection<ConnState>) {
 		const name = connection.state?.name;
 		// 마지막 탭까지 닫혔을 때만 퇴장 알림
@@ -206,6 +256,7 @@ export class Chat extends Server<Env> {
 		);
 	}
 
+	/** 전체 관리자인지 (ADMIN_USERS) */
 	isAdmin(name: string) {
 		return isAdmin(this.env, name);
 	}
@@ -234,7 +285,11 @@ export class Chat extends Server<Env> {
 		this.broadcastJson({ type: "room", room });
 	}
 
-	/** 방 삭제: 모두 내보내고 저장한 것을 전부 지운다. 지워야 할 사진 키를 돌려준다 */
+	/**
+	 * 방 삭제: 모두 내보내고 저장한 것을 전부 지운다. 지워야 할 사진 키를 돌려준다.
+	 * Worker가 Auth DO에서 방을 먼저 지운 뒤 부르고, 돌려받은 키로 R2 사진을 지운다.
+	 * deleteAll()은 SQLite 테이블까지 지우므로, 이후에는 destroyed로 빈 값을 돌려준다.
+	 */
 	async destroy(): Promise<string[]> {
 		const images = this.ctx.storage.sql
 			.exec<{ image: string }>(`SELECT image FROM messages WHERE image IS NOT NULL`)
@@ -260,7 +315,10 @@ export class Chat extends Server<Env> {
 		};
 	}
 
-	/** since 이후 날짜별 메시지 수. offsetMs만큼 밀어서 보는 사람 시간대의 하루로 나눈다 */
+	/**
+	 * since 이후 날짜별 메시지 수. offsetMs만큼 밀어서 보는 사람 시간대의 하루로 나눈다.
+	 * @returns { 날짜 번호(1970-01-01부터 센 날, 보는 사람 시간대): 개수 }. 대시보드용 (Worker가 방마다 더한다)
+	 */
 	dailyCounts(since: number, offsetMs: number): Record<number, number> {
 		if (this.destroyed) return {};
 		const rows = this.ctx.storage.sql
@@ -281,10 +339,16 @@ export class Chat extends Server<Env> {
 		] as string[];
 	}
 
+	/** 연결 오류: 그 연결을 뺀 접속자 목록을 다시 보낸다 */
 	onError(connection: Connection<ConnState>) {
 		this.syncPresence(connection.id);
 	}
 
+	/**
+	 * 클라이언트가 보낸 메시지(ClientMessage)를 종류별로 나눈다.
+	 * 처리 전에 세션 만료를 한 번 더 확인한다 (알람이 늦어도 만료된 세션으로는 말할 수 없게).
+	 * 형식이 잘못된 JSON은 조용히 버린다.
+	 */
 	onMessage(connection: Connection<ConnState>, raw: WSMessage) {
 		const user = connection.state?.name;
 		if (!user) return;
@@ -319,6 +383,12 @@ export class Chat extends Server<Env> {
 
 	// ---------- 메시지 ----------
 
+	/**
+	 * 새 메시지 저장 후 방 전체에 "add"를 보낸다.
+	 * 내용은 앞뒤 공백을 빼고 MAX_MESSAGE_LENGTH로 자른다. 내용도 사진도 없으면 무시한다.
+	 * 보안: 사진은 키 모양(IMAGE_KEY_RE)과 R2 메타데이터의 uploader가 보낸 사람과 같은지 확인한다
+	 * (남이 올린 사진 키를 가져다 붙이지 못하게). 실패하면 보낸 사람에게만 error(failed: "send").
+	 */
 	async addMessage(
 		connection: Connection,
 		user: string,
@@ -341,6 +411,7 @@ export class Chat extends Server<Env> {
 				});
 			}
 			image = key;
+			// 크기는 화면 자리 잡기용이라 이상한 값이면 저장하지 않을 뿐 메시지는 보낸다
 			const [w, h] = Array.isArray(msg.imageSize) ? msg.imageSize.map(Number) : [];
 			if (w > 0 && h > 0 && w <= 10000 && h <= 10000) {
 				imageW = Math.round(w);
@@ -382,6 +453,7 @@ export class Chat extends Server<Env> {
 		this.broadcastJson({ type: "add", message });
 	}
 
+	/** createdAt보다 오래된 메시지가 DB에 남아 있는지 ("더 불러오기"를 보여 줄지) */
 	hasOlderThan(createdAt: number | undefined) {
 		if (createdAt === undefined) return false;
 		return (
@@ -410,6 +482,7 @@ export class Chat extends Server<Env> {
 				});
 			}
 			// 목표 메시지 앞쪽 몇 개도 함께 (앞뒤 맥락을 보이게)
+			// OFFSET 10: 목표 포함 11번째로 오래된 메시지의 시각. 그보다 적으면 0(처음부터)
 			const from = sql
 				.exec<{ createdAt: number }>(
 					`SELECT created_at AS createdAt FROM messages
@@ -417,6 +490,7 @@ export class Chat extends Server<Env> {
 					target.createdAt,
 				)
 				.toArray()[0]?.createdAt ?? 0;
+			// 한 번에 너무 많이 보내지 않게 2000개로 자른다
 			rows = sql
 				.exec<MessageRow>(
 					`SELECT ${MESSAGE_COLUMNS} FROM messages
@@ -444,12 +518,17 @@ export class Chat extends Server<Env> {
 		});
 	}
 
+	/** id로 메시지 한 개 (없으면 undefined) */
 	findMessage(id: string) {
 		return this.ctx.storage.sql
 			.exec<MessageRow>(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ?`, String(id))
 			.toArray()[0];
 	}
 
+	/**
+	 * 메시지 삭제. 권한: 본인 메시지, 또는 방 관리자·전체 관리자(ConnState.manager).
+	 * DB에서 지우고 첨부 사진도 R2에서 지운 뒤, 방 전체에 "delete"(고정돼 있었으면 "pinned"도)를 보낸다.
+	 */
 	deleteMessage(connection: Connection<ConnState>, user: string, id: string) {
 		const row = this.findMessage(id);
 		if (!row) return;
@@ -464,11 +543,17 @@ export class Chat extends Server<Env> {
 		// 최근 목록에서 빠진 만큼 그 앞의 메시지로 채운다
 		// (최근 메시지를 전부 지우면 새로 들어온 사람에게 이전 대화가 안 보이던 문제)
 		this.loadRecent();
+		// R2 삭제는 응답을 기다리지 않고 뒤에서 (waitUntil로 끝날 때까지 DO가 살아 있게)
 		if (row.image) this.ctx.waitUntil(this.env.IMAGES.delete(row.image));
 		this.broadcastJson({ type: "delete", id: row.id });
 		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
 	}
 
+	/**
+	 * 메시지 고치기. 권한: 본인 메시지만, 보낸 뒤 EDIT_WINDOW_MS(24시간) 안에서만.
+	 * 사진이 있는 메시지는 글을 비워도 된다. 바뀐 게 없으면 아무것도 하지 않는다.
+	 * 방 전체에 "update"(고정돼 있었으면 "pinned"도)를 보낸다.
+	 */
 	editMessage(connection: Connection, user: string, id: string, rawContent: unknown) {
 		const row = this.findMessage(id);
 		if (!row || row.role !== "user") return;
@@ -508,6 +593,7 @@ export class Chat extends Server<Env> {
 		if (!query) return this.send(connection, { type: "search", query, results: [], more: false });
 		// LIKE의 %, _ 를 글자 그대로 찾게
 		const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+		// 하나 더 읽어서 결과가 더 있는지(more) 안다
 		const rows = this.ctx.storage.sql
 			.exec<MessageRow>(
 				`SELECT ${MESSAGE_COLUMNS} FROM messages
@@ -526,6 +612,10 @@ export class Chat extends Server<Env> {
 		});
 	}
 
+	/**
+	 * 메시지 고정/해제. 방 전체에 "update"와 새 "pinned" 목록을 보낸다.
+	 * 권한 확인이 없다: 방에 들어온 누구나 아무 메시지나 고정·해제할 수 있다.
+	 */
 	pinMessage(user: string, id: string, pinned: boolean) {
 		const row = this.findMessage(id);
 		if (!row || row.role !== "user") return;
@@ -545,6 +635,7 @@ export class Chat extends Server<Env> {
 		this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
 	}
 
+	/** 고정된 메시지 전체 (최근에 고정한 것부터) */
 	pinnedList(): ChatMessage[] {
 		return this.ctx.storage.sql
 			.exec<MessageRow>(
@@ -556,10 +647,12 @@ export class Chat extends Server<Env> {
 
 	// ---------- 공통 ----------
 
+	/** 한 연결에만 JSON으로 보낸다 */
 	send(connection: Connection, message: Message) {
 		connection.send(JSON.stringify(message));
 	}
 
+	/** 방 전체에 JSON으로 보낸다. exclude에 든 연결 id는 뺀다 */
 	broadcastJson(message: Message, exclude?: string[]) {
 		this.broadcast(JSON.stringify(message), exclude);
 	}
@@ -578,6 +671,10 @@ export class Chat extends Server<Env> {
 		});
 	}
 
+	/**
+	 * 지금 접속자 목록("presence")을 방 전체에 보낸다.
+	 * excludeId: 막 닫히는 연결. 목록에서 빼고, 그 연결에는 보내지도 않는다.
+	 */
 	syncPresence(excludeId?: string) {
 		// 탭을 여러 개 연 사람도 한 번만
 		const users = [
