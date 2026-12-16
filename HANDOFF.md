@@ -18,8 +18,8 @@
 | --- | --- |
 | 로컬 개발 | 완료. `npm run dev`로 http://localhost:8787 에서 동작 |
 | 자동 테스트 | 41개 통과 (`npm run check` = 타입 검사 + 테스트 + 배포 미리보기) |
-| GitHub | **아직 원격 저장소 없음** (로컬 git만 있음) |
-| 배포 | **아직 안 함**. 사용자가 "나중에"라고 했고, 배포 방식(프론트 분리 여부)을 정하는 중 |
+| GitHub | 공개 저장소 https://github.com/foriinrangelen/durable-chat (`main` 브랜치) |
+| 배포 | **대기 중**. Worker 하나로 배포하기로 결정. Cloudflare 계정에 R2가 아직 켜져 있지 않아 멈춤 → 사용자가 대시보드에서 R2를 켜면 10장 순서대로 진행 |
 | 코드 주석 | 모든 소스 파일에 한국어 주석(파일 머리말 + 함수·컴포넌트 설명) |
 
 ## 3. 기술 스택
@@ -182,13 +182,14 @@ npm run check      # 커밋 전에 반드시
 | 6baed4c | 관리자 대시보드, 방 관리 창(모달), 오른쪽 "추가 기능" 빈자리, 스크롤 흔들림 수정 |
 | e5cdccd, 963d89c | 로그인 화면 깨짐 수정, 로그인 화면에서 로고·방 이름 빼기 |
 | b714c75 | 전체 점검에서 찾은 버그 20여 개 수정 (로그인 잠금, 401만 로그아웃, 방 삭제 감지 등) |
-| (이번) | HANDOFF.md, 전체 코드 주석 |
+| 70e7695 | HANDOFF.md, 전체 코드 주석 (코드는 그대로: 주석을 뺀 minify 결과가 같은지 파일마다 확인) |
+| (다음) | 다시 연결된 뒤 "이전 메시지 불러오는 중"에 멈추던 문제, GitHub 공개 저장소에 push |
 
 ## 9. 남은 일 · 결정 대기
 
 **사용자 결정이 필요한 것**
-1. **배포 방식**: 지금 구조(Worker 하나)로 갈지, 프론트를 Pages로 분리할지. 분리하면 다른 주소가 되어 쿠키(SameSite=Strict)·WebSocket 인증을 다시 설계해야 함. 자세한 비교는 이 세션의 답변 참고. 권장은 **Worker 하나 유지**.
-2. **GitHub 저장소**: 이름, 공개/비공개. (`gh`는 로그인되어 있음)
+1. ~~배포 방식~~ → **Worker 하나로 결정**. 프론트를 Pages로 나누면 주소가 달라져 SameSite=Strict 쿠키로 하는 로그인·WebSocket·사진 인증이 깨지고, 배포가 두 번이 되며 얻는 것이 없어서.
+2. ~~GitHub 저장소~~ → 공개 저장소로 결정.
 3. **고정 권한**: 지금은 누구나 고정·해제. 방 관리자·전체 관리자만으로 바꿀지.
 4. 오른쪽 "추가 기능" 자리(`room.tsx`의 `slot-placeholder`)에 들어갈 기능. 사용자가 나중에 정한다고 함.
 
@@ -196,6 +197,12 @@ npm run check      # 커밋 전에 반드시
 - 같은 사진 키를 여러 메시지·로고에 쓰면 하나를 지울 때 사진이 같이 사라짐. 보내지 않은 업로드도 정리되지 않음 (`chat.ts` 사진 확인, `index.ts` 로고 확인). 참조 수를 세거나 "한 번만 쓰기" 표시가 필요.
 - 아주 오래된 고정 메시지로 이동할 때 그 사이 메시지가 2000개를 넘으면 최근 일부가 빠질 수 있음 (`chat.ts` `sendHistory`의 LIMIT 2000).
 - 화면 폭 약 1000px에서 관리자 표의 버튼이 잘릴 수 있다는 의견(확인 안 함).
+- 사진을 첨부했다가 빼거나 바꾸면, 보내지 않은 사진이 R2에 계속 남음 (`composer.tsx`). 주기적으로 정리하는 알람이 필요.
+- 다른 사이트 요청 막기가 `Content-Type`에 `application/json`이 **포함**됐는지로만 봄 (`index.ts` handleApi). SameSite=Strict 쿠키가 있어 실제로는 막히지만 `startsWith`가 더 엄격.
+- 채팅 소켓에 JSON `null`을 보내면 `msg.type`에서 오류가 남 (`chat.ts` onMessage). 연결만 그 메시지를 무시하면 됨.
+- `ADMIN_USERS`에 적은 아이디를 아무도 가입하지 않았으면 가입 코드를 아는 사람이 먼저 가입해 관리자가 될 수 있음 → 배포 직후 바로 `admin` 가입.
+- 오프라인에서 로그아웃하면 화면만 로그아웃되고 서버 세션은 남음 (`account.tsx`).
+- 검색어 강조가 소문자로 바꿀 때 길이가 바뀌는 글자(예: "İ")에서 어긋날 수 있음 (`search.tsx` Highlight). GIF 첨부 때 ImageBitmap을 닫지 않음 (`image.ts`).
 
 **개선 후보**
 - 메시지 안의 링크 누르기, "새 메시지 N개 ↓" 버튼, "여기까지 읽음" 구분선
@@ -207,9 +214,10 @@ npm run check      # 커밋 전에 반드시
 
 ## 10. 배포할 때 (요약)
 
-1. 사용자에게 Cloudflare 계정 확인 → `npx wrangler whoami`
-2. `npx wrangler r2 bucket create durable-chat-images`
-3. `npx wrangler secret put SIGNUP_CODE` (로컬과 같은 값, 값을 출력하지 말 것)
+1. Cloudflare 계정 확인 → `npx wrangler whoami` (지금 로그인된 계정은 사용자가 배포하라고 확인한 계정)
+2. **R2 켜기**: Cloudflare 대시보드 → R2 → 사용 시작(약관 동의). 사용자가 직접 해야 함. 켜기 전에는 `r2 bucket list`가 code 10042로 실패
+3. `npx wrangler r2 bucket create durable-chat-images`
 4. `npm run check` → `npm run deploy`
-5. 배포 주소에서 **가장 먼저 `admin`으로 가입** (다른 사람이 먼저 가입하면 그 사람이 관리자가 됨)
-6. 로컬 데이터(계정·메시지)는 옮겨지지 않음
+5. `npx wrangler secret put SIGNUP_CODE` (로컬과 같은 값, `.dev.vars`에서 읽어 넘기고 값을 출력하지 말 것). 넣기 전에는 가입이 막혀 있음
+6. 배포 주소에서 **가장 먼저 `admin`으로 가입** (다른 사람이 먼저 가입하면 그 사람이 관리자가 됨)
+7. 로컬 데이터(계정·메시지)는 옮겨지지 않음

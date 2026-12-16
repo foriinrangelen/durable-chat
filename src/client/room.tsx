@@ -233,6 +233,11 @@ export function ChatRoom({
 			switch (msg.type) {
 				// 연결(재연결)될 때마다 오는 최근 메시지 전체 + 고정 목록 + 내 권한
 				case "all": {
+					// 끊기기 전에 보낸 "이전 메시지" 요청의 답은 오지 않으므로 불러오는 중 상태를 푼다
+					// (안 풀면 다시 연결된 뒤 위로 스크롤해도 더 불러오지 못하고 "불러오는 중..."에 멈춘다)
+					loadingOlderRef.current = false;
+					setLoadingOlder(false);
+					pendingJump.current = null;
 					// 다시 연결됐을 때: 위로 스크롤해 불러온 이전 메시지는 남긴다.
 					// 단, 끊긴 사이 메시지가 많이 와서 새로 받은 목록과 겹치는 게 없으면
 					// 중간이 비므로 버리고 처음부터 다시 불러오게 한다
