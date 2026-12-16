@@ -279,6 +279,7 @@ export function Modal({
 	size?: "sm" | "md" | "lg";
 }) {
 	const ref = useRef<HTMLDialogElement>(null);
+	const pressedOutside = useRef(false);
 
 	useEffect(() => {
 		const dialog = ref.current!;
@@ -299,8 +300,13 @@ export function Modal({
 				e.preventDefault(); // Esc
 				onClose();
 			}}
+			onMouseDown={(e) => {
+				pressedOutside.current = e.target === e.currentTarget;
+			}}
 			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose(); // 바깥(배경) 클릭
+				// 바깥(배경)을 눌렀다 뗐을 때만 닫는다. 안에서 글자를 드래그하다 바깥에서 떼면 그대로
+				if (e.target === e.currentTarget && pressedOutside.current) onClose();
+				pressedOutside.current = false;
 			}}
 		>
 			<div className="modal-head">
@@ -339,7 +345,14 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 	);
 
 	const confirm = useCallback(
-		(o: ConfirmOptions) => new Promise<boolean>((resolve) => setState({ ...o, resolve })),
+		(o: ConfirmOptions) =>
+			new Promise<boolean>((resolve) =>
+				setState((prev) => {
+					// 앞의 확인창이 아직 열려 있으면 "취소"로 끝내고 새 것을 띄운다 (앞의 기다림이 멈추지 않게)
+					prev?.resolve(false);
+					return { ...o, resolve };
+				}),
+			),
 		[],
 	);
 

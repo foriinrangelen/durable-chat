@@ -61,9 +61,12 @@ function App() {
 
 	const checkMe = useCallback(() => {
 		api<Me>("/api/me").then((r) => {
-			// 서버에 닿지 않을 때는 로그인 화면 대신 "연결할 수 없음"을 보여 준다 (로그인은 살아 있을 수 있다)
-			if (r.offline) setMe((prev) => (prev === undefined || prev === "offline" ? "offline" : prev));
-			else setMe(r.ok && r.username ? { username: r.username, admin: !!r.admin } : null);
+			if (r.ok && r.username) setMe({ username: r.username, admin: !!r.admin });
+			// 로그인이 정말 끝났을 때(401)만 로그인 화면으로
+			else if (r.status === 401) setMe(null);
+			// 서버에 닿지 않거나 서버가 잠깐 오류를 낼 때(배포 중 등)는 로그인이 살아 있을 수 있다:
+			// 처음이면 "연결할 수 없음", 이미 들어와 있으면 그대로 둔다
+			else setMe((prev) => (prev === undefined || prev === "offline" ? "offline" : prev));
 		});
 	}, []);
 
@@ -173,7 +176,7 @@ function App() {
 	if (me === undefined) {
 		page = (
 			<div className="center">
-				<span className="spinner" aria-label="불러오는 중" />
+				<span className="spinner dark" aria-label="불러오는 중" />
 			</div>
 		);
 	} else if (me === "offline") {
@@ -257,6 +260,7 @@ function App() {
 							roomId={activeRoom}
 							user={me.username}
 							admin={me.admin}
+							visible={showChat}
 							onLogout={logout}
 							onRoomChange={setRoom}
 							onRoomGone={() => {
@@ -274,8 +278,10 @@ function App() {
 							onEnterRoom={enterRoom}
 							onManageRoom={(r) => setManaging(r.id)}
 							reloadKey={roomsVersion}
-							onRoomDeleted={(id) => {
+							onRoomDeleting={(id) => {
 								deletedByMe.current = id;
+							}}
+							onRoomDeleted={(id) => {
 								setActiveRoom((cur) => (cur === id ? null : cur));
 							}}
 						/>
@@ -307,8 +313,10 @@ function App() {
 							if (missing) leaveRoom(managing);
 							setRoomsVersion((n) => n + 1);
 						}}
+						onDeleting={(id) => {
+							deletedByMe.current = id;
+						}}
 						onDeleted={(r) => {
-							deletedByMe.current = r.id;
 							setManaging(null);
 							toast({ text: `‘${r.title}’ 방을 삭제했어요.`, icon: <Icon.trash size={16} /> });
 							leaveRoom(r.id);

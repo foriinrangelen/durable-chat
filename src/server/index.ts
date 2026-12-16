@@ -217,6 +217,10 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 
 	if (action === "reset") {
 		if (self) return error("본인 비밀번호는 '비밀번호 변경'에서 바꾸세요.");
+		// 임시 비밀번호를 보게 되니, 다른 관리자 계정을 가져갈 수 있다
+		if (isAdmin(env, target)) {
+			return error("관리자 계정의 비밀번호는 초기화할 수 없습니다. 그 관리자가 직접 바꿔야 해요.");
+		}
 		const result = await auth.resetPassword(target);
 		if (!result) return error("계정을 찾을 수 없습니다.", 404);
 		await kickEverywhere(env, { user: result.username, code: CLOSE.passwordChanged });
@@ -309,10 +313,15 @@ async function readRoomInput(
 	return { title, logo };
 }
 
+/** R2는 한 번에 1000개까지만 지울 수 있다 */
+const R2_DELETE_MAX = 1000;
+
 /** 올린 사진(img/…)만 지운다. 기본 로고(logo.webp)는 그대로 */
-function deleteUploaded(env: Env, keys: (string | null | undefined)[]) {
+async function deleteUploaded(env: Env, keys: (string | null | undefined)[]) {
 	const uploaded = keys.filter((k): k is string => !!k && IMAGE_KEY_RE.test(k));
-	return uploaded.length ? env.IMAGES.delete(uploaded) : Promise.resolve();
+	for (let i = 0; i < uploaded.length; i += R2_DELETE_MAX) {
+		await env.IMAGES.delete(uploaded.slice(i, i + R2_DELETE_MAX));
+	}
 }
 
 async function handleRooms(request: Request, env: Env, session: Session, rest: string) {
@@ -361,7 +370,9 @@ async function handleRooms(request: Request, env: Env, session: Session, rest: s
 	if (!action && request.method === "POST") {
 		const input = await readRoomInput(request, env, user, room);
 		if (input instanceof Response) return input;
-		const updated = (await auth.updateRoom(room.id, input.title, input.logo))!;
+		const updated = await auth.updateRoom(room.id, input.title, input.logo);
+		// 로고를 확인하는 사이 다른 사람이 방을 지웠을 수 있다
+		if (!updated) return error("방을 찾을 수 없습니다.", 404);
 		if (room.logo !== updated.logo) await deleteUploaded(env, [room.logo]);
 		await (await chatRoom(env, room.id)).roomChanged(updated);
 		return json({ room: updated });
@@ -371,7 +382,10 @@ async function handleRooms(request: Request, env: Env, session: Session, rest: s
 	if (action === "delete" && request.method === "POST") {
 		await auth.deleteRoom(room.id);
 		const images = await (await chatRoom(env, room.id)).destroy();
-		await deleteUploaded(env, [...images, room.logo]);
+		// 방은 이미 지워졌으니 사진 정리가 실패해도 "삭제 실패"로 알리지 않는다
+		await deleteUploaded(env, [...images, room.logo]).catch((e) =>
+			console.error(`room ${room.id}: 사진 정리 실패`, e),
+		);
 		return json({ ok: true });
 	}
 

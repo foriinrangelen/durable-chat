@@ -1888,10 +1888,14 @@ mark {
 }
 
 /* 말풍선 위 모서리에 떠 있는 도구 막대 (자리를 차지하지 않음) */
+/* 말풍선 옆(세로 가운데)에 띄운다. 위에 띄우면 보낸 사람 이름을 가렸다
+   (.line은 최대 76%라 옆에 버튼이 들어갈 자리가 남는다) */
 .tools {
 	position: absolute;
-	top: -18px;
-	left: 0; /* 상대 메시지: 왼쪽 끝에서 오른쪽으로 */
+	top: 50%;
+	left: calc(100% + 4px); /* 상대 메시지: 말풍선 오른쪽 */
+	transform: translateY(-50%);
+	white-space: nowrap;
 	z-index: 2;
 	display: flex;
 	gap: 2px;
@@ -1907,7 +1911,7 @@ mark {
 
 .msg.mine .tools {
 	left: auto;
-	right: 0; /* 내 메시지: 오른쪽 끝에서 왼쪽으로 */
+	right: calc(100% + 4px); /* 내 메시지: 말풍선 왼쪽 */
 }
 
 .msg:hover .tools,

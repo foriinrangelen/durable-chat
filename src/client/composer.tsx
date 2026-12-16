@@ -17,7 +17,11 @@ type Attachment = {
 };
 
 export type OutgoingMessage = { content: string; image?: string; imageSize?: [number, number] };
-export type ComposerHandle = { addFile: (file: File) => void };
+export type ComposerHandle = {
+	addFile: (file: File) => void;
+	/** 서버가 방금 보낸 메시지를 거절했을 때 글을 입력창에 되살린다 */
+	restoreDraft: () => void;
+};
 
 /** 입력창에서 커서 앞이 "@글자"이면 자동완성을 연다 */
 function findMentionToken(value: string, caret: number): Suggest | null {
@@ -81,7 +85,15 @@ export function Composer({
 		inputRef.current?.focus();
 	};
 
-	useImperativeHandle(ref, () => ({ addFile }));
+	const lastSent = useRef("");
+	useImperativeHandle(ref, () => ({
+		addFile,
+		restoreDraft: () => {
+			const text = lastSent.current;
+			// 그사이 새로 쓰기 시작했으면 덮어쓰지 않는다
+			if (text) setDraft((d) => (d.trim() ? d : text));
+		},
+	}));
 
 	const clearAttachment = () => {
 		uploadSeq.current++;
@@ -157,6 +169,7 @@ export function Composer({
 				? { content, image: attachment!.key, imageSize: attachment!.size }
 				: { content },
 		);
+		lastSent.current = draft;
 		setDraft("");
 		setSuggest(null);
 		if (attachment) clearAttachment();

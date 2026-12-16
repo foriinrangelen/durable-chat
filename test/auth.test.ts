@@ -75,6 +75,18 @@ describe("로그인", () => {
 		expect((await res.json<{ error: string }>()).error).toContain("아이디 또는 비밀번호");
 	});
 
+	it("같은 IP에서 많이 틀려도 비밀번호가 맞는 사람은 들어간다 (회사 공용 IP)", async () => {
+		await signup("office_ok");
+		const ip = freshIp();
+		for (let i = 0; i < 31; i++) {
+			await post("/api/login", { username: `guess_${i}`, password: "wrong" }, { ip });
+		}
+		const bad = await post("/api/login", { username: "office_ok", password: "wrong" }, { ip });
+		expect(bad.status).toBe(429);
+		const ok = await post("/api/login", { username: "office_ok", password: "pass-1234" }, { ip });
+		expect(ok.status).toBe(200);
+	});
+
 	it("로그아웃하면 세션이 없어진다", async () => {
 		await signup("bye_user");
 		const cookie = await login("bye_user");

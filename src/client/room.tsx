@@ -27,11 +27,14 @@ export function ChatRoom({
 	roomId,
 	user,
 	admin,
+	visible,
 	onLogout,
 	onRoomChange,
 	onRoomGone,
 }: {
 	roomId: string;
+	/** 관리자 페이지를 보는 동안에는 숨겨 둔다 (연결은 유지) */
+	visible: boolean;
 	user: string;
 	admin: boolean;
 	onLogout: (reason?: string) => void;
@@ -158,21 +161,34 @@ export function ChatRoom({
 				onLogout(reason);
 				return;
 			}
-			// 세션이 만료됐으면 로그인 화면으로 (서버가 꺼진 경우는 그대로 재연결 대기)
+			// 세션이 만료됐으면 로그인 화면으로 (서버가 꺼졌거나 잠깐 오류인 경우는 그대로 재연결 대기)
 			const me = await api("/api/me");
-			if (!me.ok && !me.offline) {
+			if (me.status === 401) {
 				socket.close();
 				onLogout(CLOSE_REASON[4002]);
+				return;
+			}
+			// 끊긴 사이(노트북이 잠든 동안 등) 방이 지워졌으면 다시 붙지 못하니 방 목록으로
+			if (me.ok) {
+				const r = await api(`/api/rooms/${roomId}`);
+				if (r.status === 404) {
+					socket.close();
+					onRoomGone();
+				}
 			}
 		},
 		onMessage(evt) {
 			const msg = JSON.parse(evt.data as string) as Message;
 			switch (msg.type) {
 				case "all": {
-					// 다시 연결됐을 때: 위로 스크롤해 불러온 이전 메시지는 남긴다
+					// 다시 연결됐을 때: 위로 스크롤해 불러온 이전 메시지는 남긴다.
+					// 단, 끊긴 사이 메시지가 많이 와서 새로 받은 목록과 겹치는 게 없으면
+					// 중간이 비므로 버리고 처음부터 다시 불러오게 한다
 					const first = msg.messages[0]?.createdAt;
+					const ids = new Set(msg.messages.map((m) => m.id));
+					const overlaps = messagesRef.current.some((m) => ids.has(m.id));
 					const older =
-						first === undefined
+						first === undefined || !overlaps
 							? []
 							: messagesRef.current.filter((m) => m.role === "user" && m.createdAt < first);
 					setMessages([...older, ...msg.messages]);
@@ -197,6 +213,19 @@ export function ChatRoom({
 						return [...msg.messages.filter((m) => !ids.has(m.id)), ...prev];
 					});
 					setHasMore(msg.hasMore);
+					// 스크롤로 불러오는 중에 오래된 메시지로 이동을 눌렀으면, 이 응답에 없으니 이어서 요청
+					const want = pendingJump.current;
+					if (
+						want &&
+						!msg.messages.some((m) => m.id === want) &&
+						!messagesRef.current.some((m) => m.id === want)
+					) {
+						if (msg.hasMore) requestOlder(want, msg.messages.find((m) => m.role === "user")?.createdAt);
+						else {
+							pendingJump.current = null;
+							toast({ text: "메시지를 찾을 수 없습니다. 삭제됐을 수 있어요.", tone: "error" });
+						}
+					}
 					break;
 				}
 				case "add":
@@ -234,6 +263,7 @@ export function ChatRoom({
 					if (msg.users.some((n) => !knownRef.current.has(n.toLowerCase()))) loadUsers();
 					break;
 				case "error":
+					if (msg.failed === "send") composerRef.current?.restoreDraft();
 					toast({ text: msg.error, tone: "error" });
 					break;
 			}
@@ -261,13 +291,24 @@ export function ChatRoom({
 	}, [messages]);
 
 	/** 이전 메시지 불러오기. untilId가 있으면 그 메시지까지 */
-	const requestOlder = (untilId?: string) => {
+	const requestOlder = (untilId?: string, before?: number) => {
 		if (loadingOlderRef.current) return;
 		const oldest = messagesRef.current.find((m) => m.role === "user");
 		loadingOlderRef.current = true;
 		setLoadingOlder(true);
-		send({ type: "history", before: oldest?.createdAt ?? Date.now(), untilId });
+		send({ type: "history", before: before ?? oldest?.createdAt ?? Date.now(), untilId });
 	};
+
+	// 관리자 페이지에서 돌아오면: 숨어 있는 동안 온 메시지가 보이게 맨 아래로, 안 읽은 개수 초기화
+	useEffect(() => {
+		if (!visible) return;
+		const el = listRef.current;
+		if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+		if (document.visibilityState === "visible") {
+			unread.current = { count: 0, mentioned: false };
+			setUnreadTitle(0, false);
+		}
+	}, [visible]);
 
 	const onScroll = () => {
 		const el = listRef.current!;
@@ -296,6 +337,7 @@ export function ChatRoom({
 			return;
 		}
 		// 채팅창에 아직 없는 오래된 메시지: 그 메시지까지 불러온 뒤 이동
+		// (이미 불러오는 중이면 그 응답이 온 뒤 이어서 요청한다)
 		pendingJump.current = id;
 		stickToBottom.current = false;
 		requestOlder(id);
@@ -326,7 +368,8 @@ export function ChatRoom({
 						{m.user !== user && <b>{m.user}</b>}
 						<span>{previewText(m)}</span>
 					</blockquote>
-					{m.user !== user && "다른 사람의 메시지를 관리자 권한으로 삭제합니다. "}
+					{m.user !== user &&
+						`다른 사람의 메시지를 ${admin ? "전체 관리자" : "방 관리자"} 권한으로 삭제합니다. `}
 					모든 사람에게서 사라지고 되돌릴 수 없습니다.
 				</>
 			),

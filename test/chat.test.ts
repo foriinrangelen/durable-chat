@@ -142,6 +142,32 @@ describe("검색과 이전 대화", () => {
 	});
 });
 
+describe("최근 메시지 목록", () => {
+	it("최근 메시지를 많이 지워도 새로 들어온 사람은 그 앞의 메시지를 받는다", async () => {
+		const cookie = await signup("refill_a");
+		const res = await post("/api/rooms", { title: "지우기 테스트", logo: null }, { cookie });
+		const roomId = (await res.json<{ room: { id: string } }>()).room.id;
+		const a = await connect(cookie, roomId);
+		const ids: string[] = [];
+		for (let i = 0; i < 105; i++) {
+			ids.push(id());
+			a.send({ type: "add", id: ids[i], content: `메시지 ${i}` });
+		}
+		await a.next("add", (m) => m.message.id === ids.at(-1), { timeout: 10_000 });
+		// 최근 100개를 전부 지운다
+		for (const mid of ids.slice(5)) a.send({ type: "delete", id: mid });
+		await a.next("delete", (m) => m.id === ids.at(-1), { timeout: 10_000 });
+		a.close();
+
+		const b = await connect(cookie, roomId);
+		const all = await b.next("all");
+		expect(all.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(
+			[0, 1, 2, 3, 4].map((i) => `메시지 ${i}`),
+		);
+		b.close();
+	});
+});
+
 describe("사진", () => {
 	it("이미지가 아닌 파일은 거절하고, 사진은 로그인한 사람만 본다", async () => {
 		const cookie = await signup("photo_a");

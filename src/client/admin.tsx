@@ -11,6 +11,8 @@ type AdminPageProps = {
 	onEnterRoom: (room: Room) => void;
 	onManageRoom: (room: Room) => void;
 	onRoomDeleted: (id: string) => void;
+	/** 삭제 요청 직전(id)과 실패했을 때(null) */
+	onRoomDeleting: (id: string | null) => void;
 	/** 방 관리 창에서 바꾸거나 지우면 늘어난다 */
 	reloadKey: number;
 };
@@ -543,7 +545,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 												잠금 해제
 											</button>
 										)}
-										{!self && (
+										{!self && !u.admin && (
 											<button
 												type="button"
 												className="btn secondary sm"
@@ -583,7 +585,7 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 }
 
 /** 모든 방: 들어가기, 방 관리, 삭제 */
-function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPageProps & { reload: number }) {
+function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, onRoomDeleting, reload }: AdminPageProps & { reload: number }) {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const [rooms, setRooms] = useState<AdminRoom[] | null>(null);
@@ -620,9 +622,13 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPag
 		});
 		if (!ok) return;
 		setBusy(room.id);
+		onRoomDeleting(room.id);
 		const r = await api(`/api/rooms/${room.id}/delete`, {});
 		setBusy(null);
-		if (!r.ok) return toast({ text: r.error ?? "삭제하지 못했습니다.", tone: "error" });
+		if (!r.ok) {
+			onRoomDeleting(null);
+			return toast({ text: r.error ?? "삭제하지 못했습니다.", tone: "error" });
+		}
 		onRoomDeleted(room.id);
 		toast({ text: `‘${room.title}’ 방을 삭제했어요.`, icon: <Icon.trash size={16} /> });
 		load();
@@ -675,7 +681,7 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPag
 								<RoomLogo room={r} />
 								<span className="room-info">
 									<b className="room-name">{r.title}</b>
-									<span className="room-meta">{formatDateTime(r.createdAt)}</span>
+									{r.owner && <span className="room-meta">{formatDateTime(r.createdAt)}</span>}
 								</span>
 							</span>
 							<span role="cell" className="cell" data-label="만든 사람">

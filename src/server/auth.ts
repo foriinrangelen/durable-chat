@@ -30,6 +30,9 @@ export type AuthResult =
 	| { ok: true; token: string; username: string }
 	| { ok: false; error: string; /** 잠겼을 때 다시 시도할 수 있기까지 남은 초 */ retryAfter?: number };
 
+/** 없는 아이디로 로그인할 때 해시 계산에 쓰는 소금 (시간을 똑같이 맞추려고) */
+const DUMMY_SALT = new Uint8Array(16);
+
 export function lockedMessage(retryAfterSec: number) {
 	const min = Math.max(1, Math.ceil(retryAfterSec / 60));
 	return `시도가 너무 많아 잠시 막혔습니다. ${min}분 후 다시 시도하세요.`;
@@ -277,13 +280,14 @@ export class Auth extends DurableObject<Env> {
 				error: `비밀번호는 ${PASSWORD_MIN}자 이상 입력하세요.`,
 			};
 		}
-		const exists = this.sql
-			.exec(`SELECT 1 FROM users WHERE username = ? COLLATE NOCASE`, username)
-			.toArray().length;
-		if (exists) return { ok: false, error: "이미 사용 중인 아이디입니다." };
+		const taken = () =>
+			this.sql.exec(`SELECT 1 FROM users WHERE username = ? COLLATE NOCASE`, username).toArray().length > 0;
+		if (taken()) return { ok: false, error: "이미 사용 중인 아이디입니다." };
 
 		const salt = crypto.getRandomValues(new Uint8Array(16));
 		const hash = await hashPassword(password, salt);
+		// 해시를 계산하는 동안 같은 아이디(대소문자만 다른 것 포함)로 먼저 가입했을 수 있다
+		if (taken()) return { ok: false, error: "이미 사용 중인 아이디입니다." };
 		this.sql.exec(
 			`INSERT INTO users (username, salt, hash, created_at) VALUES (?, ?, ?, ?)`,
 			username,
@@ -300,17 +304,20 @@ export class Auth extends DurableObject<Env> {
 		const userKey = `user:${name.toLowerCase()}`;
 		const ipKey = `ip:${ip}`;
 
-		const wait = this.throttleWait([userKey, ipKey]);
-		if (wait) return { ok: false, error: lockedMessage(wait), retryAfter: wait };
+		// 아이디가 잠겼으면 비밀번호를 보지 않는다
+		const userWait = this.throttleWait([userKey]);
+		if (userWait) return { ok: false, error: lockedMessage(userWait), retryAfter: userWait };
+		// IP 잠금은 비밀번호가 틀릴 때만 적용한다.
+		// 회사는 여러 명이 같은 IP를 쓰므로, 누가 많이 틀려도 비밀번호가 맞는 사람은 들어갈 수 있어야 한다
+		const ipWait = this.throttleWait([ipKey]);
 
 		const row = this.findUser(name);
-		let same = false;
-		if (row && typeof password === "string") {
-			const hash = await hashPassword(password, fromHex(row.salt));
-			same = crypto.subtle.timingSafeEqual(hash, fromHex(row.hash));
-		}
+		// 없는 아이디도 해시를 계산해서 걸리는 시간으로 아이디가 있는지 알 수 없게
+		const hash = await hashPassword(String(password ?? ""), row ? fromHex(row.salt) : DUMMY_SALT);
+		const same = !!row && typeof password === "string" && crypto.subtle.timingSafeEqual(hash, fromHex(row.hash));
 		if (!same) {
 			const left = this.throttleFail(userKey, LIMITS.user);
+			if (ipWait) return { ok: false, error: lockedMessage(ipWait), retryAfter: ipWait };
 			const ipLeft = this.throttleFail(ipKey, LIMITS.ip);
 			if (left === 0 || ipLeft === 0) {
 				return { ok: false, error: lockedMessage(LOCK_MS / 1000), retryAfter: LOCK_MS / 1000 };

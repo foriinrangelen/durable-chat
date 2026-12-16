@@ -133,8 +133,9 @@ export function RoomListPage({
 									<span className="room-name">{room.title}</span>
 									<span className="room-meta">
 										{room.owner ? `${room.owner}님이 만듦` : "기본 방"}
-										<span aria-hidden="true">·</span>
-										{formatDateTime(room.createdAt)}
+										{/* 기본 방의 날짜는 방 목록 기능을 넣은 시각이라 보여 주지 않는다 */}
+										{room.owner && <span aria-hidden="true">·</span>}
+										{room.owner && formatDateTime(room.createdAt)}
 									</span>
 								</span>
 								<span className={room.online ? "room-online on" : "room-online"}>
@@ -181,12 +182,15 @@ export function RoomManageModal({
 	roomId,
 	onClose,
 	onRoomChange,
+	onDeleting,
 	onDeleted,
 	onGone,
 }: {
 	roomId: string;
 	onClose: () => void;
 	onRoomChange: (room: Room) => void;
+	/** 삭제 요청 직전(id)과 실패했을 때(null). 내가 지운 방인지 미리 알아야 알림이 두 번 뜨지 않는다 */
+	onDeleting: (id: string | null) => void;
 	onDeleted: (room: Room) => void;
 	/** 방이 없거나(missing) 관리 권한이 없을 때 */
 	onGone: (message: string, missing: boolean) => void;
@@ -233,10 +237,12 @@ export function RoomManageModal({
 		if (!ok) return;
 		setDeleting(true);
 		deletingRef.current = true;
+		onDeleting(room.id);
 		const r = await api(`/api/rooms/${room.id}/delete`, {});
 		setDeleting(false);
 		if (!r.ok) {
 			deletingRef.current = false;
+			onDeleting(null);
 			return toast({ text: r.error ?? "삭제하지 못했습니다.", tone: "error" });
 		}
 		onDeleted(room);
@@ -291,8 +297,8 @@ function ManageBody({
 					<h3 className="panel-title">이름·로고</h3>
 					<span className="room-meta">
 						{room.owner ? `${room.owner}님이 만듦` : "기본 방 (전체 관리자만 관리)"}
-						<span aria-hidden="true">·</span>
-						{formatDateTime(room.createdAt)}
+						{room.owner && <span aria-hidden="true">·</span>}
+						{room.owner && formatDateTime(room.createdAt)}
 					</span>
 				</div>
 				<form
@@ -380,6 +386,7 @@ function useRoomForm(room: Room | null) {
 	const [titleError, setTitleError] = useState("");
 	const [formError, setFormError] = useState("");
 	const [saving, setSaving] = useState(false);
+	const busyRef = useRef(false);
 	const fileRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
@@ -400,16 +407,21 @@ function useRoomForm(room: Room | null) {
 	};
 
 	const save = async (): Promise<Room | null> => {
+		// 버튼이 막혀 있어도 Enter로는 제출된다: 저장 중이거나 로고를 올리는 중이면 무시
+		// (state는 Enter를 빠르게 두 번 누르면 아직 안 바뀌어 있을 수 있어 ref로 막는다)
+		if (busyRef.current || uploading) return null;
 		if (!title.trim()) {
 			setTitleError("방 이름을 입력하세요.");
 			return null;
 		}
+		busyRef.current = true;
 		setSaving(true);
 		setFormError("");
 		const r = await api<{ room: Room }>(room ? `/api/rooms/${room.id}` : "/api/rooms", {
 			title: title.trim(),
 			logo,
 		});
+		busyRef.current = false;
 		setSaving(false);
 		if (!r.ok || !r.room) {
 			setFormError(r.offline ? "서버에 연결할 수 없습니다." : (r.error ?? "저장하지 못했습니다."));

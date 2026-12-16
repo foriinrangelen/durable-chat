@@ -93,7 +93,8 @@ export type Message =
 	| { type: "room"; room: Room }
 	| { type: "search"; query: string; results: ChatMessage[]; more: boolean }
 	| { type: "presence"; users: string[] }
-	| { type: "error"; error: string };
+	/** failed: "send"이면 방금 보낸 메시지가 거절됨 (입력창에 글을 되살린다) */
+	| { type: "error"; error: string; failed?: "send" };
 
 /** 처음부터 있던 방 */
 export const DEFAULT_ROOM = "main";

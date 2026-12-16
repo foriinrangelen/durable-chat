@@ -69,6 +69,8 @@ export class Chat extends Server<Env> {
 	static options = { hibernate: true };
 
 	messages: ChatMessage[] = [];
+	/** 방이 지워져 저장소가 비었음 (같은 인스턴스에 늦게 온 요청이 빈 테이블을 읽지 않게) */
+	destroyed = false;
 
 	onStart() {
 		const sql = this.ctx.storage.sql;
@@ -104,7 +106,12 @@ export class Chat extends Server<Env> {
 
 		// 예전 버전의 memos 테이블은 더 쓰지 않는다 (데이터는 남겨 둠)
 
-		this.messages = sql
+		this.loadRecent();
+	}
+
+	/** 새로 들어온 사람에게 바로 보낼 최근 메시지를 DB에서 다시 읽는다 */
+	loadRecent() {
+		this.messages = this.ctx.storage.sql
 			.exec<MessageRow>(
 				`SELECT ${MESSAGE_COLUMNS} FROM messages ORDER BY created_at DESC LIMIT ?`,
 				HISTORY_LIMIT,
@@ -237,11 +244,13 @@ export class Chat extends Server<Env> {
 		await this.ctx.storage.deleteAlarm();
 		await this.ctx.storage.deleteAll();
 		this.messages = [];
+		this.destroyed = true;
 		return images;
 	}
 
 	/** 방 관리 화면의 숫자 */
 	stats(): RoomStats {
+		if (this.destroyed) return { messages: 0, images: 0, pinned: 0, online: [] };
 		const one = (q: string) => this.ctx.storage.sql.exec<{ n: number }>(q).one().n;
 		return {
 			messages: one(`SELECT COUNT(*) AS n FROM messages`),
@@ -253,6 +262,7 @@ export class Chat extends Server<Env> {
 
 	/** since 이후 날짜별 메시지 수. offsetMs만큼 밀어서 보는 사람 시간대의 하루로 나눈다 */
 	dailyCounts(since: number, offsetMs: number): Record<number, number> {
+		if (this.destroyed) return {};
 		const rows = this.ctx.storage.sql
 			.exec<{ day: number; n: number }>(
 				`SELECT CAST((created_at + ?) / 86400000 AS INTEGER) AS day, COUNT(*) AS n
@@ -324,7 +334,11 @@ export class Chat extends Server<Env> {
 			const key = String(msg.image);
 			const head = IMAGE_KEY_RE.test(key) ? await this.env.IMAGES.head(key) : null;
 			if (!head || head.customMetadata?.uploader !== user) {
-				return this.send(connection, { type: "error", error: "사진을 찾을 수 없습니다. 다시 올려 주세요." });
+				return this.send(connection, {
+					type: "error",
+					error: "사진을 찾을 수 없습니다. 다시 올려 주세요.",
+					failed: "send",
+				});
 			}
 			image = key;
 			const [w, h] = Array.isArray(msg.imageSize) ? msg.imageSize.map(Number) : [];
@@ -447,7 +461,9 @@ export class Chat extends Server<Env> {
 			});
 		}
 		this.ctx.storage.sql.exec(`DELETE FROM messages WHERE id = ?`, row.id);
-		this.messages = this.messages.filter((m) => m.id !== row.id);
+		// 최근 목록에서 빠진 만큼 그 앞의 메시지로 채운다
+		// (최근 메시지를 전부 지우면 새로 들어온 사람에게 이전 대화가 안 보이던 문제)
+		this.loadRecent();
 		if (row.image) this.ctx.waitUntil(this.env.IMAGES.delete(row.image));
 		this.broadcastJson({ type: "delete", id: row.id });
 		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });

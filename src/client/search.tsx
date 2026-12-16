@@ -153,6 +153,11 @@ export function EditModal({
 						maxLength={MAX_MESSAGE_LENGTH}
 						value={content}
 						autoFocus
+						// 열면 커서를 글 끝에 (이어서 고치기 쉽게)
+						onFocus={(e) => {
+							const end = e.currentTarget.value.length;
+							e.currentTarget.setSelectionRange(end, end);
+						}}
 						onChange={(e) => {
 							setContent(e.target.value);
 							if (error) setError("");
