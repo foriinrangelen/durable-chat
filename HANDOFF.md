@@ -19,7 +19,8 @@
 | 로컬 개발 | 완료. `npm run dev`로 http://localhost:8787 에서 동작 |
 | 자동 테스트 | 41개 통과 (`npm run check` = 타입 검사 + 테스트 + 배포 미리보기) |
 | GitHub | 공개 저장소 https://github.com/foriinrangelen/durable-chat (`main` 브랜치) |
-| 배포 | Worker 하나로 배포 (10장). 계정에 R2가 꺼져 있어서 사진 저장소를 **임시로 KV**로 바꿈 (`src/server/images.ts`) |
+| 배포 | **배포됨** (2026-12-16, Worker 하나, `durable-chat.<계정 서브도메인>.workers.dev`. 정확한 주소는 `npx wrangler deploy` 출력에 있음, 계정 이름이 들어 있어 공개 문서에는 적지 않음). 가입 코드 secret 설정됨. 계정에 R2가 꺼져 있어서 사진 저장소는 **임시로 KV** (`src/server/images.ts`) |
+| 배포 확인 | 개발 PC의 회사 네트워크에서는 `*.workers.dev`로 TCP 연결이 안 됨(DNS는 됨) → 다른 네트워크(휴대폰 데이터 등)에서 확인 필요. 아직 배포 서버에 `admin` 가입 전 |
 | 코드 주석 | 모든 소스 파일에 한국어 주석(파일 머리말 + 함수·컴포넌트 설명) |
 
 ## 3. 기술 스택
