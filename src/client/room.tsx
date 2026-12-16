@@ -4,12 +4,14 @@ import { nanoid } from "nanoid";
 
 import {
 	type ChatMessage,
+	CLOSE_REASON,
 	type ClientMessage,
 	MAX_MESSAGE_LENGTH,
 	type Memo,
 	type Message,
 	ROOM,
 } from "../shared";
+import { PasswordModal } from "./account";
 import { api } from "./api";
 import { formatTime } from "./format";
 import { MemoBoard, type MemoFilter, MemoModal } from "./memo";
@@ -20,7 +22,17 @@ const FILTER_KEY = "chat:memo-filter";
 // 마우스가 없는 터치 화면에서는 말풍선을 누르면 동작 시트를 연다
 const isTouch = () => window.matchMedia("(hover: none)").matches;
 
-export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => void }) {
+export function ChatRoom({
+	user,
+	admin,
+	onLogout,
+	onOpenAdmin,
+}: {
+	user: string;
+	admin: boolean;
+	onLogout: (reason?: string) => void;
+	onOpenAdmin: () => void;
+}) {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const wide = useMediaQuery("(min-width: 992px)"); // 넓으면 3단, 좁으면 양쪽 패널을 시트로
@@ -30,7 +42,8 @@ export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => voi
 	const [memos, setMemos] = useState<Memo[]>([]);
 	const [users, setUsers] = useState<string[]>([]);
 	const [connected, setConnected] = useState(false);
-	const [isAdmin, setIsAdmin] = useState(false);
+	const [isAdmin, setIsAdmin] = useState(admin);
+	const [passwordOpen, setPasswordOpen] = useState(false);
 	const [loaded, setLoaded] = useState(false); // 서버에서 처음 목록을 받았는지
 	const [draft, setDraft] = useState("");
 	const [sheet, setSheet] = useState<"pinned" | "memo" | null>(null);
@@ -51,11 +64,21 @@ export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => voi
 		party: "chat",
 		room: ROOM,
 		onOpen: () => setConnected(true),
-		onClose: async () => {
+		onClose: async (evt) => {
 			setConnected(false);
+			// 서버가 일부러 끊은 경우: 로그아웃, 만료, 계정 삭제, 비밀번호 변경
+			const reason = CLOSE_REASON[evt.code];
+			if (reason) {
+				socket.close();
+				onLogout(reason);
+				return;
+			}
 			// 세션이 만료됐으면 로그인 화면으로 (서버가 꺼진 경우는 그대로 재연결 대기)
 			const me = await api("/api/me");
-			if (!me.ok && !me.offline) onLogout();
+			if (!me.ok && !me.offline) {
+				socket.close();
+				onLogout(CLOSE_REASON[4002]);
+			}
 		},
 		onMessage(evt) {
 			const msg = JSON.parse(evt.data as string) as Message;
@@ -210,6 +233,18 @@ export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => voi
 							{users.length}명 접속
 						</span>
 					</div>
+					<div className="toolbar-right">
+					{isAdmin && (
+						<button
+							type="button"
+							className="btn secondary sm pill admin-btn"
+							onClick={onOpenAdmin}
+							title="관리자 페이지"
+						>
+							<Icon.shield size={15} />
+							<span className="admin-btn-label">관리자 페이지</span>
+						</button>
+					)}
 					<Menu
 						buttonClass="user-chip"
 						label={
@@ -222,20 +257,35 @@ export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => voi
 						}
 					>
 						{(close) => (
-							<button
-								type="button"
-								role="menuitem"
-								className="menu-item"
-								onClick={() => {
-									close();
-									logout();
-								}}
-							>
-								<Icon.logout size={16} />
-								로그아웃
-							</button>
+							<>
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-item"
+									onClick={() => {
+										close();
+										setPasswordOpen(true);
+									}}
+								>
+									<Icon.key size={16} />
+									비밀번호 변경
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-item"
+									onClick={() => {
+										close();
+										logout();
+									}}
+								>
+									<Icon.logout size={16} />
+									로그아웃
+								</button>
+							</>
 						)}
 					</Menu>
+					</div>
 				</div>
 
 				{!wide && (
@@ -357,6 +407,8 @@ export function ChatRoom({ user, onLogout }: { user: string; onLogout: () => voi
 					</div>
 				</Modal>
 			)}
+
+			{passwordOpen && <PasswordModal onClose={() => setPasswordOpen(false)} />}
 
 			{memoModal && (
 				<MemoModal

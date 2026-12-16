@@ -7,6 +7,7 @@ import {
 
 import {
 	type ChatMessage,
+	CLOSE,
 	type ClientMessage,
 	MAX_MESSAGE_LENGTH,
 	MAX_PROBLEM_LENGTH,
@@ -14,12 +15,26 @@ import {
 	type Memo,
 	type Message,
 } from "../shared";
+import { isAdmin } from "./admin";
 
 const HISTORY_LIMIT = 100;
 /** Worker가 확인한 로그인 아이디를 채팅방 DO에 넘기는 헤더 */
 export const USER_HEADER = "x-chat-user";
+/** 로그인 세션 id(토큰 해시)와 만료 시각. 로그아웃·만료 때 그 연결만 끊으려고 넘긴다 */
+export const SESSION_HEADER = "x-chat-session";
+export const EXPIRES_HEADER = "x-chat-expires";
 
-type ConnState = { name: string };
+type ConnState = { name: string; session: string; exp: number };
+
+export type KickOptions = {
+	/** 이 사람의 연결을 모두 */
+	user?: string;
+	/** 이 세션들의 연결을 */
+	sessions?: string[];
+	/** user와 함께 쓸 때, 이 세션은 남긴다 */
+	exceptSession?: string;
+	code: number;
+};
 
 type MessageRow = {
 	id: string;
@@ -99,7 +114,11 @@ export class Chat extends Server<Env> {
 			connection.close(1008, "unauthorized");
 			return;
 		}
-		connection.setState({ name });
+		connection.setState({
+			name,
+			session: ctx.request.headers.get(SESSION_HEADER) ?? "",
+			exp: Number(ctx.request.headers.get(EXPIRES_HEADER)) || Date.now() + 86_400_000,
+		});
 
 		this.send(connection, {
 			type: "all",
@@ -126,18 +145,45 @@ export class Chat extends Server<Env> {
 
 	/** excludeId 연결을 빼고, 이 사람이 열어 둔 연결 수 */
 	connectionCount(name: string, excludeId: string) {
-		return [...this.getConnections<ConnState>()].filter(
-			(c) => c.id !== excludeId && c.state?.name === name,
-		).length;
+		return this.openConnections().filter((c) => c.id !== excludeId && c.state?.name === name)
+			.length;
 	}
 
-	/** wrangler.json의 ADMIN_USERS (쉼표로 여러 명) */
+	/** 서버가 막 끊은 연결은 빼고 */
+	openConnections() {
+		return [...this.getConnections<ConnState>()].filter(
+			(c) => c.readyState === WebSocket.OPEN,
+		);
+	}
+
 	isAdmin(name: string) {
-		return String(this.env.ADMIN_USERS ?? "")
-			.split(",")
-			.map((s) => s.trim().toLowerCase())
-			.filter(Boolean)
-			.includes(name.toLowerCase());
+		return isAdmin(this.env, name);
+	}
+
+	// ---------- Worker에서 부르는 기능 (RPC) ----------
+
+	/** 계정 삭제, 비밀번호 변경, 로그아웃 때 해당 연결을 끊는다. 끊은 연결 수를 돌려준다 */
+	kick({ user, sessions, exceptSession, code }: KickOptions) {
+		let count = 0;
+		for (const c of this.getConnections<ConnState>()) {
+			const s = c.state;
+			if (!s) continue;
+			const byUser = user && s.name.toLowerCase() === user.toLowerCase() && s.session !== exceptSession;
+			const bySession = sessions?.includes(s.session);
+			if (byUser || bySession) {
+				c.close(code, "session ended");
+				count++;
+			}
+		}
+		if (count) this.syncPresence();
+		return count;
+	}
+
+	/** 지금 접속해 있는 사람 */
+	onlineUsers() {
+		return [
+			...new Set(this.openConnections().map((c) => c.state?.name).filter(Boolean)),
+		] as string[];
 	}
 
 	onError(connection: Connection<ConnState>) {
@@ -349,7 +395,7 @@ export class Chat extends Server<Env> {
 		// 탭을 여러 개 연 사람도 한 번만
 		const users = [
 			...new Set(
-				[...this.getConnections<ConnState>()]
+				this.openConnections()
 					.filter((c) => c.id !== excludeId && c.state?.name)
 					.map((c) => c.state!.name),
 			),

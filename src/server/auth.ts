@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
-import { PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
+import { type AdminUser, PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
 const PBKDF2_ITERATIONS = 100_000; // Workers 최대치
@@ -54,9 +54,25 @@ async function hashPassword(password: string, salt: Uint8Array) {
 	);
 }
 
-async function sha256(text: string) {
+export async function sha256(text: string) {
 	return toHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
 }
+
+/** 헷갈리는 글자(0/O, 1/l/I)를 뺀 임시 비밀번호 */
+function tempPassword(length = 10) {
+	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+	const out: string[] = [];
+	while (out.length < length) {
+		for (const b of crypto.getRandomValues(new Uint8Array(length * 2))) {
+			// 나머지 연산으로 생기는 치우침을 없애려고 남는 값은 버린다
+			if (b < 256 - (256 % chars.length) && out.length < length) out.push(chars[b % chars.length]);
+		}
+	}
+	return out.join("");
+}
+
+export type Session = { username: string; sessionId: string; expiresAt: number };
+export type SimpleResult = { ok: true } | { ok: false; error: string; retryAfter?: number };
 
 /**
  * 계정과 로그인 세션을 저장하는 Durable Object (인스턴스 하나: "main").
@@ -87,6 +103,34 @@ export class Auth extends DurableObject<Env> {
 				locked_until INTEGER NOT NULL DEFAULT 0
 			);
 		`);
+		// 이전 버전 테이블에 마지막 로그인 시각 추가
+		const columns = this.sql
+			.exec<{ name: string }>(`PRAGMA table_info(users)`)
+			.toArray()
+			.map((c) => c.name);
+		if (!columns.includes("last_login_at")) {
+			this.sql.exec(`ALTER TABLE users ADD COLUMN last_login_at INTEGER`);
+		}
+	}
+
+	private findUser(username: string) {
+		return this.sql
+			.exec<{ username: string; salt: string; hash: string }>(
+				`SELECT username, salt, hash FROM users WHERE username = ? COLLATE NOCASE`,
+				String(username ?? "").trim(),
+			)
+			.toArray()[0];
+	}
+
+	private async setPassword(username: string, password: string) {
+		const salt = crypto.getRandomValues(new Uint8Array(16));
+		const hash = await hashPassword(password, salt);
+		this.sql.exec(
+			`UPDATE users SET salt = ?, hash = ? WHERE username = ?`,
+			toHex(salt),
+			toHex(hash),
+			username,
+		);
 	}
 
 	// ---------- 시도 제한 ----------
@@ -178,12 +222,7 @@ export class Auth extends DurableObject<Env> {
 		const wait = this.throttleWait([userKey, ipKey]);
 		if (wait) return { ok: false, error: lockedMessage(wait), retryAfter: wait };
 
-		const row = this.sql
-			.exec<{ username: string; salt: string; hash: string }>(
-				`SELECT username, salt, hash FROM users WHERE username = ? COLLATE NOCASE`,
-				name,
-			)
-			.toArray()[0];
+		const row = this.findUser(name);
 		let same = false;
 		if (row && typeof password === "string") {
 			const hash = await hashPassword(password, fromHex(row.salt));
@@ -203,15 +242,98 @@ export class Auth extends DurableObject<Env> {
 	}
 
 	async getUser(token: string): Promise<string | null> {
+		return (await this.getSession(token))?.username ?? null;
+	}
+
+	/** 쿠키의 토큰으로 세션 조회. sessionId는 토큰 해시(채팅방에서 특정 세션만 끊을 때 씀) */
+	async getSession(token: string): Promise<Session | null> {
 		if (!token) return null;
+		const sessionId = await sha256(token);
 		const row = this.sql
 			.exec<{ username: string; expires_at: number }>(
 				`SELECT username, expires_at FROM sessions WHERE token_hash = ?`,
-				await sha256(token),
+				sessionId,
 			)
 			.toArray()[0];
 		if (!row || row.expires_at < Date.now()) return null;
+		return { username: row.username, sessionId, expiresAt: row.expires_at };
+	}
+
+	/** 본인 비밀번호 변경. 지금 쓰는 세션만 남기고 다른 기기는 로그아웃 */
+	async changePassword(
+		username: string,
+		current: string,
+		next: string,
+		keepSessionId: string,
+	): Promise<SimpleResult> {
+		const userKey = `user:${username.toLowerCase()}`;
+		const wait = this.throttleWait([userKey]);
+		if (wait) return { ok: false, error: lockedMessage(wait), retryAfter: wait };
+
+		const row = this.findUser(username);
+		if (!row) return { ok: false, error: "계정을 찾을 수 없습니다." };
+		const hash = await hashPassword(String(current ?? ""), fromHex(row.salt));
+		if (!crypto.subtle.timingSafeEqual(hash, fromHex(row.hash))) {
+			const left = this.throttleFail(userKey, LIMITS.user);
+			if (left === 0) return { ok: false, error: lockedMessage(LOCK_MS / 1000), retryAfter: LOCK_MS / 1000 };
+			return { ok: false, error: "지금 비밀번호가 올바르지 않습니다." };
+		}
+		if (typeof next !== "string" || next.length < PASSWORD_MIN) {
+			return { ok: false, error: `새 비밀번호는 ${PASSWORD_MIN}자 이상 입력하세요.` };
+		}
+		await this.setPassword(row.username, next);
+		this.sql.exec(
+			`DELETE FROM sessions WHERE username = ? AND token_hash != ?`,
+			row.username,
+			keepSessionId,
+		);
+		this.throttleClear(userKey);
+		return { ok: true };
+	}
+
+	// ---------- 관리자 ----------
+
+	listUsers(): Omit<AdminUser, "admin" | "online">[] {
+		const now = Date.now();
+		return this.sql
+			.exec<Omit<AdminUser, "admin" | "online">>(
+				`SELECT u.username,
+					u.created_at AS createdAt,
+					u.last_login_at AS lastLoginAt,
+					(SELECT COUNT(*) FROM sessions s
+					 WHERE s.username = u.username AND s.expires_at > ?) AS sessions,
+					(SELECT a.locked_until FROM attempts a
+					 WHERE a.key = 'user:' || lower(u.username) AND a.locked_until > ?) AS lockedUntil
+				 FROM users u ORDER BY u.created_at`,
+				now,
+				now,
+			)
+			.toArray();
+	}
+
+	/** 계정과 그 계정의 세션을 지운다. 지운 계정의 정확한 아이디를 돌려준다 */
+	deleteUser(username: string): string | null {
+		const row = this.findUser(username);
+		if (!row) return null;
+		this.sql.exec(`DELETE FROM sessions WHERE username = ?`, row.username);
+		this.sql.exec(`DELETE FROM users WHERE username = ?`, row.username);
+		this.throttleClear(`user:${row.username.toLowerCase()}`);
 		return row.username;
+	}
+
+	/** 임시 비밀번호로 바꾸고 모든 기기에서 로그아웃 */
+	async resetPassword(username: string): Promise<{ username: string; password: string } | null> {
+		const row = this.findUser(username);
+		if (!row) return null;
+		const password = tempPassword();
+		await this.setPassword(row.username, password);
+		this.sql.exec(`DELETE FROM sessions WHERE username = ?`, row.username);
+		this.throttleClear(`user:${row.username.toLowerCase()}`);
+		return { username: row.username, password };
+	}
+
+	unlockUser(username: string) {
+		this.throttleClear(`user:${String(username ?? "").trim().toLowerCase()}`);
 	}
 
 	async logout(token: string) {
@@ -224,6 +346,7 @@ export class Auth extends DurableObject<Env> {
 
 	private async createSession(username: string): Promise<AuthResult> {
 		this.sql.exec(`DELETE FROM sessions WHERE expires_at < ?`, Date.now());
+		this.sql.exec(`UPDATE users SET last_login_at = ? WHERE username = ?`, Date.now(), username);
 		const token = toHex(crypto.getRandomValues(new Uint8Array(32)));
 		this.sql.exec(
 			`INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)`,

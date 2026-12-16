@@ -63,3 +63,34 @@ export const PASSWORD_MIN = 4;
 export const MAX_MESSAGE_LENGTH = 500;
 export const MAX_PROBLEM_LENGTH = 1000;
 export const MAX_SOLUTION_LENGTH = 2000;
+
+/** 관리자 페이지의 계정 한 줄 */
+export type AdminUser = {
+	username: string;
+	createdAt: number;
+	lastLoginAt: number | null;
+	/** 로그인된 기기(세션) 수 */
+	sessions: number;
+	/** 로그인 시도 제한으로 잠겼으면 풀리는 시각 */
+	lockedUntil: number | null;
+	admin: boolean;
+	online: boolean;
+};
+
+/**
+ * 서버가 채팅 연결을 끊을 때 쓰는 코드.
+ * 화면은 이 코드로 로그인 화면에 이유를 보여 준다.
+ */
+export const CLOSE = {
+	loggedOut: 4001,
+	expired: 4002,
+	deleted: 4003,
+	passwordChanged: 4004,
+} as const;
+
+export const CLOSE_REASON: Record<number, string> = {
+	[CLOSE.loggedOut]: "로그아웃되었습니다.",
+	[CLOSE.expired]: "로그인 시간이 지났습니다. 다시 로그인하세요.",
+	[CLOSE.deleted]: "관리자가 계정을 삭제했습니다.",
+	[CLOSE.passwordChanged]: "비밀번호가 바뀌어 다시 로그인해야 합니다.",
+};

@@ -8,3 +8,14 @@ export function formatTime(ts: number) {
 	if (d.toDateString() === new Date().toDateString()) return time;
 	return `${d.getMonth() + 1}. ${d.getDate()}. ${time}`;
 }
+
+/** "2026. 12. 15. 오후 4:10" */
+export function formatDateTime(ts: number) {
+	return new Date(ts).toLocaleString("ko-KR", {
+		year: "numeric",
+		month: "numeric",
+		day: "numeric",
+		hour: "numeric",
+		minute: "2-digit",
+	});
+}

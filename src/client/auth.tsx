@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 
 import { PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
-import { api } from "./api";
+import { api, type Me } from "./api";
 import { Icon, Modal } from "./ui";
 
 type Mode = "login" | "signup";
@@ -20,7 +20,7 @@ function validate(v: Values, mode: Mode): Errors {
 	return e;
 }
 
-function Field({
+export function Field({
 	id,
 	label,
 	icon,
@@ -52,7 +52,7 @@ function Field({
 }
 
 /** 아이디/비밀번호(+가입 코드) 폼. 로그인 화면과 가입 모달이 같이 쓴다 */
-function CredentialsForm({ mode, onLogin }: { mode: Mode; onLogin: (user: string) => void }) {
+function CredentialsForm({ mode, onLogin }: { mode: Mode; onLogin: (me: Me) => void }) {
 	const [values, setValues] = useState<Values>({ username: "", password: "", code: "" });
 	const [errors, setErrors] = useState<Errors>({});
 	const [serverError, setServerError] = useState("");
@@ -74,13 +74,13 @@ function CredentialsForm({ mode, onLogin }: { mode: Mode; onLogin: (user: string
 		if (Object.keys(found).length) return;
 
 		setBusy(true);
-		const r = await api(isSignup ? "/api/signup" : "/api/login", {
+		const r = await api<Me>(isSignup ? "/api/signup" : "/api/login", {
 			username: values.username.trim(),
 			password: values.password,
 			code: values.code.trim(),
 		});
 		setBusy(false);
-		if (r.ok && r.username) onLogin(r.username);
+		if (r.ok && r.username) onLogin({ username: r.username, admin: !!r.admin });
 		else setServerError(r.error ?? "잠시 후 다시 시도하세요.");
 	};
 
@@ -155,13 +155,19 @@ function CredentialsForm({ mode, onLogin }: { mode: Mode; onLogin: (user: string
 	);
 }
 
-export function LoginPage({ onLogin }: { onLogin: (user: string) => void }) {
+export function LoginPage({ onLogin, notice }: { onLogin: (me: Me) => void; notice?: string }) {
 	const [signupOpen, setSignupOpen] = useState(false);
 
 	return (
 		<div className="auth">
 			<section className="auth-card card">
 				<h1 className="auth-title">로그인</h1>
+				{notice && (
+					<p className="notice auth-notice" role="status">
+						<Icon.alert size={16} />
+						{notice}
+					</p>
+				)}
 				<CredentialsForm mode="login" onLogin={onLogin} />
 				<p className="auth-switch">
 					계정이 없나요?
