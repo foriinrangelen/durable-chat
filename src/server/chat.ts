@@ -12,14 +12,10 @@ import {
 	HISTORY_PAGE,
 	IMAGE_KEY_RE,
 	EDIT_WINDOW_MS,
-	MAX_LOCATION_LENGTH,
 	MAX_MESSAGE_LENGTH,
-	MAX_PROBLEM_LENGTH,
-	SEARCH_LIMIT,
-	USERNAME_PATTERN,
-	MAX_SOLUTION_LENGTH,
-	type Memo,
 	type Message,
+	type Room,
+	SEARCH_LIMIT,
 } from "../shared";
 import { isAdmin } from "./admin";
 
@@ -60,12 +56,11 @@ const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
 	pinned_at AS pinnedAt, pinned_by AS pinnedBy,
 	image, image_w AS imageW, image_h AS imageH, edited_at AS editedAt`;
 
-const MEMO_COLUMNS = `id, problem, solution, status, assignee, location, author,
-	created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy`;
 
 /**
- * 채팅방 Durable Object. 이 앱은 "main" 방 하나만 쓴다.
- * 메시지, 고정 메시지, 메모를 모두 이 방의 SQLite에 저장한다.
+ * 채팅방 Durable Object. 방 하나에 인스턴스 하나 (이름 = 방 id).
+ * 메시지와 고정 메시지를 이 방의 SQLite에 저장한다.
+ * 방 목록(제목·로고·만든 사람)은 Auth DO가 가지고 있다.
  */
 export class Chat extends Server<Env> {
 	static options = { hibernate: true };
@@ -104,28 +99,7 @@ export class Chat extends Server<Env> {
 			sql.exec(`ALTER TABLE messages ADD COLUMN edited_at INTEGER`);
 		}
 
-		sql.exec(
-			`CREATE TABLE IF NOT EXISTS memos (
-				id TEXT PRIMARY KEY,
-				problem TEXT NOT NULL,
-				solution TEXT NOT NULL DEFAULT '',
-				status TEXT NOT NULL DEFAULT 'open',
-				author TEXT NOT NULL,
-				created_at INTEGER NOT NULL,
-				updated_at INTEGER NOT NULL,
-				updated_by TEXT NOT NULL
-			)`,
-		);
-		const memoColumns = sql
-			.exec<{ name: string }>(`PRAGMA table_info(memos)`)
-			.toArray()
-			.map((c) => c.name);
-		if (!memoColumns.includes("assignee")) {
-			sql.exec(`ALTER TABLE memos ADD COLUMN assignee TEXT`);
-		}
-		if (!memoColumns.includes("location")) {
-			sql.exec(`ALTER TABLE memos ADD COLUMN location TEXT NOT NULL DEFAULT ''`);
-		}
+		// 예전 버전의 memos 테이블은 더 쓰지 않는다 (데이터는 남겨 둠)
 
 		this.messages = sql
 			.exec<MessageRow>(
@@ -154,7 +128,6 @@ export class Chat extends Server<Env> {
 			type: "all",
 			messages: this.messages,
 			pinned: this.pinnedList(),
-			memos: this.memoList(),
 			hasMore: this.hasOlderThan(this.messages[0]?.createdAt),
 			me: { name, admin: this.isAdmin(name) },
 		});
@@ -245,6 +218,24 @@ export class Chat extends Server<Env> {
 		return count;
 	}
 
+	/** 방 제목·로고가 바뀌었을 때 들어와 있는 사람들에게 알린다 */
+	roomChanged(room: Room) {
+		this.broadcastJson({ type: "room", room });
+	}
+
+	/** 방 삭제: 모두 내보내고 저장한 것을 전부 지운다. 지워야 할 사진 키를 돌려준다 */
+	async destroy(): Promise<string[]> {
+		const images = this.ctx.storage.sql
+			.exec<{ image: string }>(`SELECT image FROM messages WHERE image IS NOT NULL`)
+			.toArray()
+			.map((r) => r.image);
+		for (const c of this.getConnections()) c.close(CLOSE.roomDeleted, "room deleted");
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		this.messages = [];
+		return images;
+	}
+
 	/** 지금 접속해 있는 사람 */
 	onlineUsers() {
 		return [
@@ -285,10 +276,6 @@ export class Chat extends Server<Env> {
 				return this.pinMessage(user, msg.id, msg.pinned);
 			case "history":
 				return this.sendHistory(connection, msg.before, msg.untilId);
-			case "memo-save":
-				return this.saveMemo(connection, user, msg);
-			case "memo-delete":
-				return this.deleteMemo(connection, user, msg.id);
 		}
 	}
 
@@ -518,86 +505,6 @@ export class Chat extends Server<Env> {
 			.exec<MessageRow>(
 				`SELECT ${MESSAGE_COLUMNS} FROM messages
 				 WHERE pinned_at IS NOT NULL ORDER BY pinned_at DESC`,
-			)
-			.toArray();
-	}
-
-	// ---------- 메모 ----------
-
-	saveMemo(
-		connection: Connection,
-		user: string,
-		msg: Extract<ClientMessage, { type: "memo-save" }>,
-	) {
-		const problem = String(msg.problem ?? "").trim().slice(0, MAX_PROBLEM_LENGTH);
-		const solution = String(msg.solution ?? "").trim().slice(0, MAX_SOLUTION_LENGTH);
-		const status = msg.status === "resolved" ? "resolved" : "open";
-		const assignee =
-			typeof msg.assignee === "string" && USERNAME_PATTERN.test(msg.assignee) ? msg.assignee : null;
-		const location = String(msg.location ?? "").trim().slice(0, MAX_LOCATION_LENGTH);
-		if (!problem) {
-			return this.send(connection, { type: "error", error: "문제 내용을 입력하세요." });
-		}
-
-		const now = Date.now();
-		const sql = this.ctx.storage.sql;
-		const exists =
-			msg.id && sql.exec(`SELECT 1 FROM memos WHERE id = ?`, String(msg.id)).toArray().length;
-
-		if (exists) {
-			sql.exec(
-				`UPDATE memos SET problem = ?, solution = ?, status = ?, assignee = ?, location = ?,
-				 updated_at = ?, updated_by = ? WHERE id = ?`,
-				problem,
-				solution,
-				status,
-				assignee,
-				location,
-				now,
-				user,
-				String(msg.id),
-			);
-		} else {
-			sql.exec(
-				`INSERT INTO memos (id, problem, solution, status, assignee, location,
-				 author, created_at, updated_at, updated_by)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				crypto.randomUUID(),
-				problem,
-				solution,
-				status,
-				assignee,
-				location,
-				user,
-				now,
-				now,
-				user,
-			);
-		}
-		this.broadcastJson({ type: "memos", memos: this.memoList() });
-	}
-
-	deleteMemo(connection: Connection, user: string, id: string) {
-		const row = this.ctx.storage.sql
-			.exec<{ author: string }>(`SELECT author FROM memos WHERE id = ?`, String(id))
-			.toArray()[0];
-		if (!row) return;
-		if (row.author !== user && !this.isAdmin(user)) {
-			return this.send(connection, {
-				type: "error",
-				error: "메모를 쓴 사람만 삭제할 수 있습니다.",
-			});
-		}
-		this.ctx.storage.sql.exec(`DELETE FROM memos WHERE id = ?`, String(id));
-		this.broadcastJson({ type: "memos", memos: this.memoList() });
-	}
-
-	memoList(): Memo[] {
-		// 미해결을 위로, 그 안에서는 최근 수정 순
-		return this.ctx.storage.sql
-			.exec<Memo>(
-				`SELECT ${MEMO_COLUMNS} FROM memos
-				 ORDER BY status = 'resolved', updated_at DESC`,
 			)
 			.toArray();
 	}

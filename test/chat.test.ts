@@ -22,7 +22,7 @@ describe("채팅방 연결", () => {
 		expect(res.status).toBe(401);
 	});
 
-	it("들어오면 최근 메시지·고정·메모와 내 정보를 받는다", async () => {
+	it("들어오면 최근 메시지·고정과 내 정보를 받는다", async () => {
 		const a = await connect(await signup("room_a"));
 		const all = await a.next("all");
 		expect(all.me).toEqual({ name: "room_a", admin: false });
@@ -139,29 +139,6 @@ describe("검색과 이전 대화", () => {
 		expect(page.hasMore).toBe(false);
 		expect(page.messages.at(-1)!.createdAt).toBeLessThanOrEqual(all.messages[0].createdAt);
 		b.close();
-	});
-});
-
-describe("메모", () => {
-	it("장소와 담당을 저장하고, 없는 아이디 모양의 담당은 버린다", async () => {
-		const a = await connect(await signup("memo_a"));
-		a.send({
-			type: "memo-save",
-			problem: "프로젝터 안 나옴",
-			solution: "",
-			status: "open",
-			location: "2강의실",
-			assignee: "memo_a",
-		});
-		const m1 = await a.next("memos", (m) => m.memos.some((x) => x.problem === "프로젝터 안 나옴"));
-		const memo = m1.memos.find((x) => x.problem === "프로젝터 안 나옴")!;
-		expect(memo.location).toBe("2강의실");
-		expect(memo.assignee).toBe("memo_a");
-
-		a.send({ type: "memo-save", id: memo.id, problem: memo.problem, solution: "케이블 교체", status: "resolved", assignee: "<script>" });
-		const m2 = await a.next("memos", (m) => m.memos.some((x) => x.id === memo.id && x.status === "resolved"));
-		expect(m2.memos.find((x) => x.id === memo.id)!.assignee).toBeNull();
-		a.close();
 	});
 });
 

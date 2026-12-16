@@ -4,65 +4,54 @@ import { nanoid } from "nanoid";
 
 import {
 	type ChatMessage,
+	CLOSE,
 	CLOSE_REASON,
 	type ClientMessage,
 	EDIT_WINDOW_MS,
-	type Memo,
 	type Message,
-	ROOM,
+	type Room,
 } from "../shared";
-import { NotifyModal, PasswordModal } from "./account";
 import { api } from "./api";
 import { Composer, type ComposerHandle, type OutgoingMessage } from "./composer";
 import { formatTime } from "./format";
 import { previewText } from "./image";
-import { MemoBoard, type MemoFilter, MemoModal } from "./memo";
 import { EditModal, type SearchResult, SearchModal } from "./search";
 import { mentionsMe, renderWithMentions } from "./mention";
-import {
-	loadNotifySettings,
-	type NotifySettings,
-	playChime,
-	saveNotifySettings,
-	setUnreadTitle,
-	showNotification,
-	unlockSound,
-} from "./notify";
-import { Empty, Icon, Menu, Modal, useConfirm, useMediaQuery, useToast } from "./ui";
-
-const FILTER_KEY = "chat:memo-filter";
+import { loadNotifySettings, playChime, setUnreadTitle, showNotification, unlockSound } from "./notify";
+import { Empty, Icon, Modal, useConfirm, useMediaQuery, useToast } from "./ui";
 
 // 마우스가 없는 터치 화면에서는 말풍선을 누르면 동작 시트를 연다
 const isTouch = () => window.matchMedia("(hover: none)").matches;
 
 export function ChatRoom({
+	roomId,
 	user,
 	admin,
 	onLogout,
-	onOpenAdmin,
+	onRoomChange,
+	onRoomGone,
 }: {
+	roomId: string;
 	user: string;
 	admin: boolean;
 	onLogout: (reason?: string) => void;
-	onOpenAdmin: () => void;
+	/** 방 이름·로고가 바뀜 */
+	onRoomChange: (room: Room) => void;
+	/** 방이 삭제됨 */
+	onRoomGone: () => void;
 }) {
 	const toast = useToast();
 	const confirm = useConfirm();
-	const wide = useMediaQuery("(min-width: 992px)"); // 넓으면 3단, 좁으면 양쪽 패널을 시트로
+	const wide = useMediaQuery("(min-width: 992px)"); // 넓으면 고정 목록을 왼쪽에, 좁으면 시트로
 
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [pinned, setPinned] = useState<ChatMessage[]>([]);
-	const [memos, setMemos] = useState<Memo[]>([]);
 	const [users, setUsers] = useState<string[]>([]);
 	const [connected, setConnected] = useState(false);
 	const [isAdmin, setIsAdmin] = useState(admin);
-	const [passwordOpen, setPasswordOpen] = useState(false);
 	const [loaded, setLoaded] = useState(false); // 서버에서 처음 목록을 받았는지
 	const [allUsers, setAllUsers] = useState<string[]>([]); // 멘션 자동완성용
-	const [notify, setNotifyState] = useState<NotifySettings>(loadNotifySettings);
-	const [notifyOpen, setNotifyOpen] = useState(false);
-	const [sheet, setSheet] = useState<"pinned" | "memo" | null>(null);
-	const [memoModal, setMemoModal] = useState<{ memo: Memo | null } | null>(null);
+	const [sheet, setSheet] = useState<"pinned" | null>(null);
 	const [actionFor, setActionFor] = useState<ChatMessage | null>(null);
 	const [photo, setPhoto] = useState<ChatMessage | null>(null); // 크게 보는 사진
 	const [editing, setEditing] = useState<ChatMessage | null>(null);
@@ -70,9 +59,6 @@ export function ChatRoom({
 	const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const composerRef = useRef<ComposerHandle>(null);
-	const [memoFilter, setMemoFilterState] = useState<MemoFilter>(
-		() => (localStorage.getItem(FILTER_KEY) as MemoFilter) || "all",
-	);
 	const [hasMore, setHasMore] = useState(false); // 더 오래된 메시지가 있는지
 	const [loadingOlder, setLoadingOlder] = useState(false);
 	const [online, setOnline] = useState(navigator.onLine);
@@ -87,14 +73,7 @@ export function ChatRoom({
 	const hasMoreRef = useRef(hasMore);
 	hasMoreRef.current = hasMore;
 	const loadingOlderRef = useRef(false);
-	const notifyRef = useRef(notify);
-	notifyRef.current = notify;
 	const unread = useRef({ count: 0, mentioned: false });
-
-	const setNotify = (n: NotifySettings) => {
-		saveNotifySettings(n);
-		setNotifyState(n);
-	};
 
 	const loadUsers = () =>
 		api<{ users: string[] }>("/api/users").then((r) => r.ok && r.users && setAllUsers(r.users));
@@ -133,7 +112,7 @@ export function ChatRoom({
 			mentioned: unread.current.mentioned || mentioned,
 		};
 		setUnreadTitle(unread.current.count, unread.current.mentioned);
-		const { mode, sound } = notifyRef.current;
+		const { mode, sound } = loadNotifySettings(); // 맨 위 메뉴에서 바꾼 값을 바로 쓰려고 매번 읽는다
 		if (mode === "all" || (mode === "mention" && mentioned)) {
 			if (sound) playChime(mentioned);
 			showNotification(
@@ -155,14 +134,9 @@ export function ChatRoom({
 		};
 	}, []);
 
-	const setMemoFilter = (f: MemoFilter) => {
-		localStorage.setItem(FILTER_KEY, f);
-		setMemoFilterState(f);
-	};
-
 	const socket = usePartySocket({
 		party: "chat",
-		room: ROOM,
+		room: roomId,
 		onOpen: () => {
 			if (everConnected.current) toast({ text: "다시 연결됐어요.", icon: <Icon.check size={16} /> });
 			everConnected.current = true;
@@ -170,6 +144,11 @@ export function ChatRoom({
 		},
 		onClose: async (evt) => {
 			setConnected(false);
+			if (evt.code === CLOSE.roomDeleted) {
+				socket.close();
+				onRoomGone();
+				return;
+			}
 			// 서버가 일부러 끊은 경우: 로그아웃, 만료, 계정 삭제, 비밀번호 변경
 			const reason = CLOSE_REASON[evt.code];
 			if (reason) {
@@ -197,7 +176,6 @@ export function ChatRoom({
 					setMessages([...older, ...msg.messages]);
 					setHasMore(older.length ? hasMoreRef.current : msg.hasMore);
 					setPinned(msg.pinned);
-					setMemos(msg.memos);
 					setIsAdmin(msg.me.admin);
 					setLoaded(true);
 					break;
@@ -245,8 +223,8 @@ export function ChatRoom({
 				case "pinned":
 					setPinned(msg.pinned);
 					break;
-				case "memos":
-					setMemos(msg.memos);
+				case "room":
+					onRoomChange(msg.room);
 					break;
 				case "presence":
 					setUsers(msg.users);
@@ -354,12 +332,6 @@ export function ChatRoom({
 		if (ok) send({ type: "delete", id: m.id });
 	};
 
-	const logout = async () => {
-		socket.close();
-		await api("/api/logout", {});
-		onLogout();
-	};
-
 	const sendMessage = (m: OutgoingMessage) => {
 		stickToBottom.current = true;
 		send({ type: "add", id: nanoid(12), ...m });
@@ -415,25 +387,8 @@ export function ChatRoom({
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
-	const openMemo = (memo: Memo | null) => setMemoModal({ memo });
-	const openCount = memos.filter((m) => m.status === "open").length;
 
 	const pinnedList = <PinnedList pinned={pinned} loaded={loaded} onJump={jumpTo} onUnpin={togglePin} />;
-	const memoBoard = (
-		<MemoBoard
-			memos={memos}
-			user={user}
-			filter={memoFilter}
-			onFilter={setMemoFilter}
-			onOpen={openMemo}
-		/>
-	);
-	const newMemoButton = (
-		<button type="button" className="btn primary sm pill" onClick={() => openMemo(null)}>
-			<Icon.plus size={15} />새 메모
-		</button>
-	);
-
 	return (
 		<div className={wide ? "room-grid wide" : "room-grid"}>
 			{wide && (
@@ -473,90 +428,18 @@ export function ChatRoom({
 					>
 						<Icon.search size={18} />
 					</button>
-					{isAdmin && (
+					{!wide && (
 						<button
 							type="button"
-							className="btn secondary sm pill admin-btn"
-							onClick={onOpenAdmin}
-							title="관리자 페이지"
+							className="btn secondary sm pill pinned-btn"
+							onClick={() => setSheet("pinned")}
 						>
-							<Icon.shield size={15} />
-							<span className="admin-btn-label">관리자 페이지</span>
-						</button>
-					)}
-					<Menu
-						buttonClass="user-chip"
-						label={
-							<>
-								<Icon.user size={16} />
-								<span className="user-name">{user}</span>
-								{isAdmin && <span className="tag admin">관리자</span>}
-								<Icon.chevronDown size={15} />
-							</>
-						}
-					>
-						{(close) => (
-							<>
-								<button
-									type="button"
-									role="menuitem"
-									className="menu-item"
-									onClick={() => {
-										close();
-										setNotifyOpen(true);
-									}}
-								>
-									<Icon.bell size={16} />
-									알림 설정
-								</button>
-								<button
-									type="button"
-									role="menuitem"
-									className="menu-item"
-									onClick={() => {
-										close();
-										setPasswordOpen(true);
-									}}
-								>
-									<Icon.key size={16} />
-									비밀번호 변경
-								</button>
-								<button
-									type="button"
-									role="menuitem"
-									className="menu-item"
-									onClick={() => {
-										close();
-										logout();
-									}}
-								>
-									<Icon.logout size={16} />
-									로그아웃
-								</button>
-							</>
-						)}
-					</Menu>
-					</div>
-				</div>
-
-				{!wide && (
-					<div className="panel-switch">
-						<button type="button" className="btn secondary block" onClick={() => setSheet("pinned")}>
-							<Icon.pin size={16} />
+							<Icon.pin size={15} />
 							고정 <span className="count-badge amber">{pinned.length}</span>
 						</button>
-						<button type="button" className="btn secondary block" onClick={() => setSheet("memo")}>
-							<Icon.note size={16} />
-							메모{" "}
-							<span
-								className={openCount ? "count-badge red" : "count-badge"}
-								title={`미해결 ${openCount}개`}
-							>
-								{openCount}
-							</span>
-						</button>
+					)}
 					</div>
-				)}
+				</div>
 
 				<section className={dragging ? "chat-card card dragging" : "chat-card card"} aria-label="채팅" {...dropProps}>
 					{dragging && (
@@ -623,32 +506,11 @@ export function ChatRoom({
 				</section>
 			</div>
 
-			{wide && (
-				<section className="panel card" aria-labelledby="memo-title">
-					<div className="panel-head">
-						<h2 className="panel-title" id="memo-title">
-							<span className="title-icon note">
-								<Icon.note size={15} />
-							</span>
-							메모
-						</h2>
-						{newMemoButton}
-					</div>
-					<div className="panel-body">{memoBoard}</div>
-				</section>
-			)}
-
 			{!wide && sheet === "pinned" && (
 				<Modal title="고정된 메시지" variant="left" onClose={() => setSheet(null)}>
 					{pinnedList}
 				</Modal>
 			)}
-			{!wide && sheet === "memo" && (
-				<Modal title="메모" variant="right" onClose={() => setSheet(null)} extra={newMemoButton}>
-					{memoBoard}
-				</Modal>
-			)}
-
 			{actionFor && (
 				<Modal title="메시지" size="sm" onClose={() => setActionFor(null)}>
 					<blockquote className="quote">{previewText(actionFor)}</blockquote>
@@ -737,22 +599,6 @@ export function ChatRoom({
 				/>
 			)}
 
-			{passwordOpen && <PasswordModal onClose={() => setPasswordOpen(false)} />}
-			{notifyOpen && (
-				<NotifyModal settings={notify} onChange={setNotify} onClose={() => setNotifyOpen(false)} />
-			)}
-
-			{memoModal && (
-				<MemoModal
-					memo={memoModal.memo}
-					user={user}
-					isAdmin={isAdmin}
-					users={allUsers}
-					onSave={(data) => send({ type: "memo-save", ...data })}
-					onDelete={(id) => send({ type: "memo-delete", id })}
-					onClose={() => setMemoModal(null)}
-				/>
-			)}
 		</div>
 	);
 }

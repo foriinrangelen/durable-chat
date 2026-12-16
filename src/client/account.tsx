@@ -4,13 +4,99 @@ import { PASSWORD_MIN } from "../shared";
 import { api } from "./api";
 import { Field } from "./auth";
 import {
+	loadNotifySettings,
 	type NotifyMode,
 	type NotifySettings,
 	notificationSupport,
 	playChime,
+	saveNotifySettings,
 	unlockSound,
 } from "./notify";
-import { Icon, Modal, Segmented, useToast } from "./ui";
+import { Icon, Menu, Modal, Segmented, useToast } from "./ui";
+
+/** 오른쪽 위 내 아이디 메뉴: 알림 설정, 비밀번호 변경, 로그아웃 */
+export function UserMenu({
+	user,
+	admin,
+	onLogout,
+}: {
+	user: string;
+	admin: boolean;
+	onLogout: () => void;
+}) {
+	const [open, setOpen] = useState<"notify" | "password" | null>(null);
+	const [notify, setNotify] = useState<NotifySettings>(loadNotifySettings);
+
+	const logout = async () => {
+		await api("/api/logout", {});
+		onLogout();
+	};
+
+	const item = (icon: React.ReactNode, label: string, onClick: () => void, close: () => void) => (
+		<button
+			type="button"
+			role="menuitem"
+			className="menu-item"
+			onClick={() => {
+				close();
+				onClick();
+			}}
+		>
+			{icon}
+			{label}
+		</button>
+	);
+
+	return (
+		<>
+			<Menu
+				buttonClass="user-chip"
+				ariaLabel={`${user} 메뉴`}
+				label={
+					<>
+						<Icon.user size={16} />
+						<span className="user-name">{user}</span>
+						{admin && <span className="tag admin">관리자</span>}
+						<Icon.chevronDown size={15} />
+					</>
+				}
+			>
+				{(close) => (
+					<>
+						<div className="menu-head">
+							<b>{user}</b>
+							{admin ? "관리자" : "스태프"}
+						</div>
+						{item(<Icon.bell size={16} />, "알림 설정", () => setOpen("notify"), close)}
+						{item(<Icon.key size={16} />, "비밀번호 변경", () => setOpen("password"), close)}
+						{item(<Icon.logout size={16} />, "로그아웃", logout, close)}
+					</>
+				)}
+			</Menu>
+			{open === "password" && <PasswordModal onClose={() => setOpen(null)} />}
+			{open === "notify" && (
+				<NotifyModal
+					settings={notify}
+					onChange={(n) => {
+						saveNotifySettings(n);
+						setNotify(n);
+					}}
+					onClose={() => setOpen(null)}
+				/>
+			)}
+		</>
+	);
+}
+
+/** 관리자만 보이는 "관리자 페이지" 버튼 */
+export function AdminButton({ onClick }: { onClick: () => void }) {
+	return (
+		<button type="button" className="btn secondary sm pill admin-btn" onClick={onClick} title="관리자 페이지">
+			<Icon.shield size={15} />
+			<span className="admin-btn-label">관리자 페이지</span>
+		</button>
+	);
+}
 
 type Values = { current: string; next: string; confirm: string };
 type Errors = Partial<Record<keyof Values, string>>;

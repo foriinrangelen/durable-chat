@@ -65,8 +65,8 @@ export async function login(username: string, password = "pass-1234") {
 }
 
 /** 채팅방 웹소켓. 받은 메시지를 쌓아 두고, 조건에 맞는 메시지를 기다릴 수 있다 */
-export async function connect(cookie: string) {
-	const res = await call("/parties/chat/main", {
+export async function connect(cookie: string, roomId = "main") {
+	const res = await call(`/parties/chat/${roomId}`, {
 		headers: { Upgrade: "websocket" },
 		cookie,
 	});

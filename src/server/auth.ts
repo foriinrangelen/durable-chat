@@ -1,6 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 
-import { type AdminUser, PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
+import {
+	type AdminUser,
+	DEFAULT_ROOM,
+	MAX_ROOMS,
+	PASSWORD_MIN,
+	type Room,
+	USERNAME_PATTERN,
+} from "../shared";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_TTL_MS = 7 * DAY_MS; // 7일
@@ -112,6 +119,79 @@ export class Auth extends DurableObject<Env> {
 		if (!columns.includes("last_login_at")) {
 			this.sql.exec(`ALTER TABLE users ADD COLUMN last_login_at INTEGER`);
 		}
+
+		// 방 목록. 처음 만들 때만 원래 있던 방(main)을 넣는다
+		const hadRooms = this.sql
+			.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rooms'`)
+			.toArray().length;
+		this.sql.exec(`
+			CREATE TABLE IF NOT EXISTS rooms (
+				id TEXT PRIMARY KEY,
+				title TEXT NOT NULL,
+				logo TEXT,
+				owner TEXT,
+				created_at INTEGER NOT NULL
+			);
+		`);
+		if (!hadRooms) {
+			this.sql.exec(
+				`INSERT INTO rooms (id, title, logo, owner, created_at) VALUES (?, ?, ?, NULL, ?)`,
+				DEFAULT_ROOM,
+				"건설부문 평택AX강의",
+				"logo.webp",
+				Date.now(),
+			);
+		}
+	}
+
+	// ---------- 방 ----------
+
+	listRooms(): Room[] {
+		return this.sql
+			.exec<Room>(
+				`SELECT id, title, logo, owner, created_at AS createdAt FROM rooms ORDER BY created_at`,
+			)
+			.toArray();
+	}
+
+	getRoom(id: string): Room | null {
+		return (
+			this.sql
+				.exec<Room>(
+					`SELECT id, title, logo, owner, created_at AS createdAt FROM rooms WHERE id = ?`,
+					String(id),
+				)
+				.toArray()[0] ?? null
+		);
+	}
+
+	createRoom(owner: string, title: string, logo: string | null): Room | { error: string } {
+		const count = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM rooms`).one().n;
+		if (count >= MAX_ROOMS) return { error: `방은 ${MAX_ROOMS}개까지 만들 수 있습니다.` };
+		let id = "";
+		do id = roomId();
+		while (this.getRoom(id));
+		const room: Room = { id, title, logo, owner, createdAt: Date.now() };
+		this.sql.exec(
+			`INSERT INTO rooms (id, title, logo, owner, created_at) VALUES (?, ?, ?, ?, ?)`,
+			room.id,
+			room.title,
+			room.logo,
+			room.owner,
+			room.createdAt,
+		);
+		return room;
+	}
+
+	updateRoom(id: string, title: string, logo: string | null): Room | null {
+		this.sql.exec(`UPDATE rooms SET title = ?, logo = ? WHERE id = ?`, title, logo, String(id));
+		return this.getRoom(id);
+	}
+
+	deleteRoom(id: string): Room | null {
+		const room = this.getRoom(id);
+		if (room) this.sql.exec(`DELETE FROM rooms WHERE id = ?`, room.id);
+		return room;
 	}
 
 	private findUser(username: string) {
@@ -326,6 +406,8 @@ export class Auth extends DurableObject<Env> {
 		if (!row) return null;
 		this.sql.exec(`DELETE FROM sessions WHERE username = ?`, row.username);
 		this.sql.exec(`DELETE FROM users WHERE username = ?`, row.username);
+		// 같은 아이디로 다시 가입한 사람이 방을 넘겨받지 않도록, 그 사람의 방은 관리자만 고칠 수 있게
+		this.sql.exec(`UPDATE rooms SET owner = NULL WHERE owner = ? COLLATE NOCASE`, row.username);
 		this.throttleClear(`user:${row.username.toLowerCase()}`);
 		return row.username;
 	}
@@ -394,3 +476,10 @@ export class Auth extends DurableObject<Env> {
 }
 
 export const SESSION_MAX_AGE_SEC = SESSION_TTL_MS / 1000;
+
+/** 방 id: 소문자+숫자 10자 */
+function roomId() {
+	const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+	const bytes = crypto.getRandomValues(new Uint8Array(10));
+	return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}

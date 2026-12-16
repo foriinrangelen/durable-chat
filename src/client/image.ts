@@ -1,6 +1,6 @@
 import { MAX_IMAGE_BYTES } from "../shared";
 
-const MAX_SIDE = 1600; // 긴 변 기준 최대 픽셀
+const MAX_SIDE = 1600; // 긴 변 기준 최대 픽셀 (채팅 사진)
 
 export type PreparedImage = { blob: Blob; width: number; height: number };
 
@@ -29,7 +29,7 @@ async function decode(file: Blob): Promise<ImageBitmap | HTMLImageElement> {
  * 올리기 전에 사진을 줄인다 (긴 변 1600px, WebP 또는 JPEG).
  * GIF는 움직임이 사라지지 않게 그대로 올린다.
  */
-export async function prepareImage(file: File): Promise<PreparedImage> {
+export async function prepareImage(file: File, maxSide = MAX_SIDE): Promise<PreparedImage> {
 	if (!file.type.startsWith("image/")) throw new Error("사진 파일만 올릴 수 있어요.");
 
 	let source: ImageBitmap | HTMLImageElement;
@@ -46,7 +46,7 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
 		return { blob: file, width, height };
 	}
 
-	const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+	const scale = Math.min(1, maxSide / Math.max(width, height));
 	const w = Math.max(1, Math.round(width * scale));
 	const h = Math.max(1, Math.round(height * scale));
 	const canvas = document.createElement("canvas");

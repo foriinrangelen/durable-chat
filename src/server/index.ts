@@ -6,11 +6,14 @@ import {
 	IMAGE_KEY_RE,
 	IMAGE_TYPES,
 	MAX_IMAGE_BYTES,
-	ROOM,
+	MAX_ROOM_TITLE,
+	type Room,
+	ROOM_ID_RE,
+	type RoomSummary,
 } from "../shared";
 import { isAdmin } from "./admin";
 import { type AuthResult, LIMITS, lockedMessage, type Session, SESSION_MAX_AGE_SEC } from "./auth";
-import { EXPIRES_HEADER, SESSION_HEADER, USER_HEADER } from "./chat";
+import { EXPIRES_HEADER, type KickOptions, SESSION_HEADER, USER_HEADER } from "./chat";
 
 export { Auth } from "./auth";
 export { Chat } from "./chat";
@@ -24,8 +27,19 @@ function authStub(env: Env) {
 }
 
 /** 채팅방 DO. RPC로 부르기 전에 onStart()가 끝나도록 getServerByName을 쓴다 */
-function chatRoom(env: Env) {
-	return getServerByName(env.Chat, ROOM);
+function chatRoom(env: Env, roomId: string) {
+	return getServerByName(env.Chat, roomId);
+}
+
+/** 모든 방에서 조건에 맞는 연결을 끊는다 (로그아웃, 계정 삭제, 비밀번호 변경) */
+async function kickEverywhere(env: Env, options: KickOptions) {
+	const rooms = await authStub(env).listRooms();
+	await Promise.all(rooms.map(async (r) => (await chatRoom(env, r.id)).kick(options)));
+}
+
+/** 방마다 지금 들어와 있는 사람 */
+async function onlineByRoom(env: Env, rooms: Room[]) {
+	return Promise.all(rooms.map(async (r) => (await chatRoom(env, r.id)).onlineUsers()));
 }
 
 function readToken(request: Request) {
@@ -127,9 +141,9 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 	if (action === "users" && request.method === "GET") {
 		const [users, online] = await Promise.all([
 			auth.listUsers(),
-			(await chatRoom(env)).onlineUsers(),
+			auth.listRooms().then((rooms) => onlineByRoom(env, rooms)),
 		]);
-		const onlineSet = new Set(online.map((n) => n.toLowerCase()));
+		const onlineSet = new Set(online.flat().map((n) => n.toLowerCase()));
 		const list: AdminUser[] = users.map((u) => ({
 			...u,
 			admin: isAdmin(env, u.username),
@@ -151,7 +165,7 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 		}
 		const deleted = await auth.deleteUser(target);
 		if (!deleted) return error("계정을 찾을 수 없습니다.", 404);
-		await (await chatRoom(env)).kick({ user: deleted, code: CLOSE.deleted });
+		await kickEverywhere(env, { user: deleted, code: CLOSE.deleted });
 		return json({ ok: true });
 	}
 
@@ -159,7 +173,7 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 		if (self) return error("본인 비밀번호는 '비밀번호 변경'에서 바꾸세요.");
 		const result = await auth.resetPassword(target);
 		if (!result) return error("계정을 찾을 수 없습니다.", 404);
-		await (await chatRoom(env)).kick({ user: result.username, code: CLOSE.passwordChanged });
+		await kickEverywhere(env, { user: result.username, code: CLOSE.passwordChanged });
 		return json({ ok: true, username: result.username, password: result.password });
 	}
 
@@ -220,6 +234,97 @@ async function serveImage(request: Request, env: Env, key: string) {
 	});
 }
 
+// ---------- 방 ----------
+
+const canEditRoom = (env: Env, room: Room, user: string) =>
+	isAdmin(env, user) || (!!room.owner && room.owner.toLowerCase() === user.toLowerCase());
+
+/** 방 제목과 로고 확인. 로고는 이 사람이 방금 올린 사진이거나, 원래 쓰던 로고 그대로여야 한다 */
+async function readRoomInput(
+	request: Request,
+	env: Env,
+	user: string,
+	current: Room | null,
+): Promise<{ title: string; logo: string | null } | Response> {
+	const body = await readBody<{ title?: string; logo?: string | null }>(request);
+	if (!body) return error("잘못된 요청입니다.");
+	const title = String(body.title ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_ROOM_TITLE);
+	if (!title) return error("방 이름을 입력하세요.");
+
+	const logo = body.logo ? String(body.logo) : null;
+	if (logo && logo !== current?.logo) {
+		const head = IMAGE_KEY_RE.test(logo) ? await env.IMAGES.head(logo) : null;
+		if (!head || head.customMetadata?.uploader !== user) {
+			return error("로고 사진을 찾을 수 없습니다. 다시 올려 주세요.");
+		}
+	}
+	return { title, logo };
+}
+
+/** 올린 사진(img/…)만 지운다. 기본 로고(logo.webp)는 그대로 */
+function deleteUploaded(env: Env, keys: (string | null | undefined)[]) {
+	const uploaded = keys.filter((k): k is string => !!k && IMAGE_KEY_RE.test(k));
+	return uploaded.length ? env.IMAGES.delete(uploaded) : Promise.resolve();
+}
+
+async function handleRooms(request: Request, env: Env, session: Session, rest: string) {
+	const auth = authStub(env);
+	const user = session.username;
+
+	// 목록
+	if (rest === "" && request.method === "GET") {
+		const rooms = await auth.listRooms();
+		const online = await onlineByRoom(env, rooms);
+		const list: RoomSummary[] = rooms.map((r, i) => ({
+			...r,
+			online: online[i].length,
+			canEdit: canEditRoom(env, r, user),
+		}));
+		return json({ rooms: list });
+	}
+
+	// 만들기
+	if (rest === "" && request.method === "POST") {
+		const input = await readRoomInput(request, env, user, null);
+		if (input instanceof Response) return input;
+		const created = await auth.createRoom(user, input.title, input.logo);
+		if ("error" in created) return error(created.error);
+		return json({ room: created });
+	}
+
+	const [id, action] = rest.split("/");
+	if (!ROOM_ID_RE.test(id ?? "")) return error("Not found", 404);
+	const room = await auth.getRoom(id);
+	if (!room) return error("방을 찾을 수 없습니다. 삭제됐을 수 있어요.", 404);
+
+	if (!action && request.method === "GET") {
+		return json({ room, canEdit: canEditRoom(env, room, user) });
+	}
+	if (!canEditRoom(env, room, user)) {
+		return error("방을 만든 사람과 관리자만 바꿀 수 있습니다.", 403);
+	}
+
+	// 고치기
+	if (!action && request.method === "POST") {
+		const input = await readRoomInput(request, env, user, room);
+		if (input instanceof Response) return input;
+		const updated = (await auth.updateRoom(room.id, input.title, input.logo))!;
+		if (room.logo !== updated.logo) await deleteUploaded(env, [room.logo]);
+		await (await chatRoom(env, room.id)).roomChanged(updated);
+		return json({ room: updated });
+	}
+
+	// 삭제: 들어와 있던 사람은 방 목록으로 돌아가고, 메시지와 사진은 모두 지운다
+	if (action === "delete" && request.method === "POST") {
+		await auth.deleteRoom(room.id);
+		const images = await (await chatRoom(env, room.id)).destroy();
+		await deleteUploaded(env, [...images, room.logo]);
+		return json({ ok: true });
+	}
+
+	return error("Not found", 404);
+}
+
 // ---------- API ----------
 
 async function handleApi(request: Request, env: Env, pathname: string) {
@@ -248,7 +353,7 @@ async function handleApi(request: Request, env: Env, pathname: string) {
 		if (session) {
 			await authStub(env).logout(readToken(request));
 			// 같은 세션으로 열어 둔 다른 탭도 로그인 화면으로
-			await (await chatRoom(env)).kick({ sessions: [session.sessionId], code: CLOSE.loggedOut });
+			await kickEverywhere(env, { sessions: [session.sessionId], code: CLOSE.loggedOut });
 		}
 		return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(request, "", 0) });
 	}
@@ -278,12 +383,16 @@ async function handleApi(request: Request, env: Env, pathname: string) {
 			if (result.retryAfter) return tooMany(result.retryAfter);
 			return error(result.error);
 		}
-		await (await chatRoom(env)).kick({
+		await kickEverywhere(env, {
 			user: session.username,
 			exceptSession: session.sessionId,
 			code: CLOSE.passwordChanged,
 		});
 		return json({ ok: true });
+	}
+
+	if (pathname === "/api/rooms" || pathname.startsWith("/api/rooms/")) {
+		return handleRooms(request, env, session, pathname.slice("/api/rooms".length).replace(/^\//, ""));
 	}
 
 	if (pathname.startsWith("/api/admin/")) {
@@ -302,12 +411,13 @@ export default {
 		if (pathname.startsWith("/img/")) return serveImage(request, env, pathname.slice(1));
 
 		if (pathname.startsWith("/parties/")) {
-			// 방은 하나만 허용
-			if (pathname !== `/parties/chat/${ROOM}`) {
-				return new Response("Not found", { status: 404 });
-			}
 			const session = await readSession(request, env);
 			if (!session) return new Response("Unauthorized", { status: 401 });
+			// 방 목록에 있는 방만 연결
+			const roomId = pathname.match(/^\/parties\/chat\/([^/]+)$/)?.[1] ?? "";
+			if (!ROOM_ID_RE.test(roomId) || !(await authStub(env).getRoom(roomId))) {
+				return new Response("Not found", { status: 404 });
+			}
 
 			// 클라이언트가 보낸 헤더는 무시하고 서버가 확인한 값으로 덮어쓴다
 			const authed = new Request(request);

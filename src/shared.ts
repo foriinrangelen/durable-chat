@@ -16,22 +16,23 @@ export type ChatMessage = {
 	editedAt?: number | null;
 };
 
-export type MemoStatus = "open" | "resolved";
-
-/** 오른쪽 메모: 문제와 해결 방법 기록 */
-export type Memo = {
+/** 채팅방. 방마다 맨 위 바의 제목과 로고가 다르다 */
+export type Room = {
 	id: string;
-	problem: string;
-	solution: string;
-	status: MemoStatus;
-	/** 맡은 사람 (아이디) */
-	assignee: string | null;
-	/** 장소 (예: 2강의실) */
-	location: string;
-	author: string;
+	title: string;
+	/** 로고 주소 ("/" 앞에 붙여 씀): 올린 사진(img/…) 또는 기본 로고(logo.webp). 없으면 null */
+	logo: string | null;
+	/** 만든 사람. 처음부터 있던 방은 null (관리자만 고칠 수 있음) */
+	owner: string | null;
 	createdAt: number;
-	updatedAt: number;
-	updatedBy: string;
+};
+
+/** 방 목록 한 줄 */
+export type RoomSummary = Room & {
+	/** 지금 들어와 있는 사람 수 */
+	online: number;
+	/** 내가 고치거나 지울 수 있는지 (만든 사람 또는 관리자) */
+	canEdit: boolean;
 };
 
 /** 클라이언트 → 채팅방 */
@@ -48,17 +49,7 @@ export type ClientMessage =
 	| { type: "pin"; id: string; pinned: boolean }
 	| { type: "search"; query: string }
 	/** before보다 오래된 메시지. untilId가 있으면 그 메시지까지 한 번에 */
-	| { type: "history"; before: number; untilId?: string }
-	| {
-			type: "memo-save";
-			id?: string;
-			problem: string;
-			solution: string;
-			status: MemoStatus;
-			assignee?: string | null;
-			location?: string;
-	  }
-	| { type: "memo-delete"; id: string };
+	| { type: "history"; before: number; untilId?: string };
 
 /** 채팅방 → 클라이언트 */
 export type Message =
@@ -67,10 +58,9 @@ export type Message =
 			type: "all";
 			messages: ChatMessage[];
 			pinned: ChatMessage[];
-			memos: Memo[];
 			/** 더 오래된 메시지가 있는지 */
 			hasMore: boolean;
-			/** 접속한 본인 정보. admin이면 모든 메시지/메모를 삭제할 수 있다 */
+			/** 접속한 본인 정보. admin이면 모든 메시지를 삭제할 수 있다 */
 			me: { name: string; admin: boolean };
 	  }
 	| {
@@ -84,20 +74,23 @@ export type Message =
 	| { type: "update"; message: ChatMessage }
 	| { type: "delete"; id: string }
 	| { type: "pinned"; pinned: ChatMessage[] }
-	| { type: "memos"; memos: Memo[] }
+	/** 방 제목·로고가 바뀜 */
+	| { type: "room"; room: Room }
 	| { type: "search"; query: string; results: ChatMessage[]; more: boolean }
 	| { type: "presence"; users: string[] }
 	| { type: "error"; error: string };
 
-/** 채팅방은 하나만 쓴다 */
-export const ROOM = "main";
+/** 처음부터 있던 방 */
+export const DEFAULT_ROOM = "main";
 
 export const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,20}$/;
 export const PASSWORD_MIN = 4;
 export const MAX_MESSAGE_LENGTH = 500;
-export const MAX_PROBLEM_LENGTH = 1000;
-export const MAX_SOLUTION_LENGTH = 2000;
-export const MAX_LOCATION_LENGTH = 40;
+export const MAX_ROOM_TITLE = 40;
+/** 만들 수 있는 방 수 */
+export const MAX_ROOMS = 100;
+/** 방 id 모양 (처음부터 있던 방은 "main") */
+export const ROOM_ID_RE = /^[a-z0-9]{1,24}$/;
 /** 대화 검색 결과 최대 개수 */
 export const SEARCH_LIMIT = 50;
 /** 메시지를 고칠 수 있는 시간 (보낸 뒤 24시간) */
@@ -138,6 +131,8 @@ export const CLOSE = {
 	expired: 4002,
 	deleted: 4003,
 	passwordChanged: 4004,
+	/** 방이 삭제됨: 로그아웃하지 않고 방 목록으로 돌아간다 */
+	roomDeleted: 4005,
 } as const;
 
 export const CLOSE_REASON: Record<number, string> = {

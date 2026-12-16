@@ -204,6 +204,21 @@ export const Icon = {
 			<path d="M7 11V7a5 5 0 0 1 9.9-1" />
 		</>,
 	),
+	more: makeIcon(
+		<>
+			<circle cx="5" cy="12" r="1.4" />
+			<circle cx="12" cy="12" r="1.4" />
+			<circle cx="19" cy="12" r="1.4" />
+		</>,
+	),
+	grid: makeIcon(
+		<>
+			<rect x="3" y="3" width="7" height="7" rx="1.5" />
+			<rect x="14" y="3" width="7" height="7" rx="1.5" />
+			<rect x="3" y="14" width="7" height="7" rx="1.5" />
+			<rect x="14" y="14" width="7" height="7" rx="1.5" />
+		</>,
+	),
 	wifiOff: makeIcon(
 		<>
 			<path d="M12 20h.01" />

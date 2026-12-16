@@ -7,7 +7,13 @@ export type NotifyMode = "all" | "mention" | "off";
 export type NotifySettings = { mode: NotifyMode; sound: boolean };
 
 const KEY = "chat:notify";
-const BASE_TITLE = document.title;
+let baseTitle = document.title;
+
+/** 탭 제목 바꾸기 (방에 들어가면 방 이름). 안 읽은 개수는 그 앞에 붙는다 */
+export function setBaseTitle(title: string) {
+	baseTitle = title;
+	document.title = title;
+}
 
 export function loadNotifySettings(): NotifySettings {
 	try {
@@ -31,7 +37,7 @@ export function notificationSupport(): "ok" | "insecure" | "unsupported" {
 }
 
 export function setUnreadTitle(count: number, mentioned: boolean) {
-	document.title = count > 0 ? `(${count}${mentioned ? " @" : ""}) ${BASE_TITLE}` : BASE_TITLE;
+	document.title = count > 0 ? `(${count}${mentioned ? " @" : ""}) ${baseTitle}` : baseTitle;
 }
 
 let audio: AudioContext | null = null;

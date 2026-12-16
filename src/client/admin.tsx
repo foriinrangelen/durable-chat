@@ -80,7 +80,7 @@ export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
 			danger: true,
 			body: (
 				<>
-					바로 로그아웃되고 다시 로그인할 수 없습니다. 이 사람이 쓴 메시지와 메모는 남아 있습니다.
+					바로 로그아웃되고 다시 로그인할 수 없습니다. 이 사람이 쓴 메시지는 남아 있고, 이 사람이 만든 방은 관리자만 고칠 수 있게 됩니다.
 					되돌릴 수 없어요.
 				</>
 			),
@@ -93,7 +93,7 @@ export function AdminPage({ me, onBack }: { me: string; onBack: () => void }) {
 			<div className="admin-head">
 				<button type="button" className="btn secondary sm pill" onClick={onBack}>
 					<Icon.arrowLeft size={15} />
-					채팅으로
+					돌아가기
 				</button>
 				<h1 className="admin-title" id="admin-title">
 					<span className="title-icon shield">
