@@ -1655,6 +1655,7 @@ b {
 .search-box.sm {
 	flex: 1;
 	width: auto;
+	min-width: 0;
 	height: 38px;
 	padding: 0 12px;
 }
