@@ -20,19 +20,22 @@
 		"react-dom": "19.2.1"
 	},
 	"devDependencies": {
+		"@cloudflare/vitest-plugin": "1.11.3",
 		"@cloudflare/workers-types": "^5.20261102.1",
 		"@types/react": "19.2.7",
 		"@types/react-dom": "19.2.3",
 		"esbuild": "0.27.0",
 		"typescript": "5.9.3",
+		"vitest": "4.1.12",
 		"wrangler": "4.136.1"
 	},
 	"private": true,
 	"scripts": {
 		"cf-typegen": "wrangler types ./src/server/worker-configuration.d.ts",
-		"check": "tsc --project src/client && tsc --project src/server && wrangler deploy --dry-run",
+		"check": "tsc --project src/client && tsc --project src/server && tsc --project test && vitest run && wrangler deploy --dry-run",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev --ip 0.0.0.0",
-		"dev:test": "wrangler dev --port 8788 --persist-to .wrangler/test-state"
+		"dev:test": "wrangler dev --port 8788 --persist-to .wrangler/test-state",
+		"test": "vitest run"
 	}
 }
