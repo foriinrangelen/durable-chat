@@ -1,0 +1,2 @@
+# 로컬 개발용 가입 코드. 배포할 때는 npx wrangler secret put SIGNUP_CODE 로 설정하세요.
+SIGNUP_CODE=여기에-가입-코드

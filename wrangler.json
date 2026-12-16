@@ -1,0 +1,50 @@
+{
+	"compatibility_date": "2025-10-08",
+	"main": "src/server/index.ts",
+	"name": "durable-chat",
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"Chat",
+				"Lobby"
+			]
+		},
+		{
+			"tag": "v2",
+			"deleted_classes": [
+				"Lobby"
+			],
+			"new_sqlite_classes": [
+				"Auth"
+			]
+		}
+	],
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application"
+	},
+	"build": {
+		"command": "esbuild src/client/index.tsx --bundle --splitting --format=esm --platform=browser --outdir=public/dist --minify"
+	},
+	"durable_objects": {
+		"bindings": [
+			{
+				"class_name": "Chat",
+				"name": "Chat"
+			},
+			{
+				"class_name": "Auth",
+				"name": "Auth"
+			}
+		]
+	},
+	"observability": {
+		"enabled": true
+	},
+	"upload_source_maps": true,
+	"vars": {
+		"ADMIN_USERS": "admin"
+	}
+}

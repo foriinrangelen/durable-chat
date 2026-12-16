@@ -1,0 +1,151 @@
+import { DurableObject } from "cloudflare:workers";
+
+import { PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
+const PBKDF2_ITERATIONS = 100_000; // Workers 최대치
+
+export type AuthResult =
+	| { ok: true; token: string; username: string }
+	| { ok: false; error: string };
+
+const enc = new TextEncoder();
+
+function toHex(buf: ArrayBuffer | Uint8Array) {
+	return [...new Uint8Array(buf)]
+		.map((b) => b.toString(16).padStart(2, "0"))
+		.join("");
+}
+
+function fromHex(hex: string) {
+	return new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)));
+}
+
+async function hashPassword(password: string, salt: Uint8Array) {
+	const key = await crypto.subtle.importKey(
+		"raw",
+		enc.encode(password),
+		"PBKDF2",
+		false,
+		["deriveBits"],
+	);
+	return crypto.subtle.deriveBits(
+		{ name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITERATIONS },
+		key,
+		256,
+	);
+}
+
+async function sha256(text: string) {
+	return toHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+
+/**
+ * 계정과 로그인 세션을 저장하는 Durable Object (인스턴스 하나: "main").
+ * Worker에서 RPC로 호출한다.
+ */
+export class Auth extends DurableObject<Env> {
+	sql: SqlStorage;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.sql = ctx.storage.sql;
+		this.sql.exec(`
+			CREATE TABLE IF NOT EXISTS users (
+				username TEXT PRIMARY KEY,
+				salt TEXT NOT NULL,
+				hash TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS sessions (
+				token_hash TEXT PRIMARY KEY,
+				username TEXT NOT NULL,
+				expires_at INTEGER NOT NULL
+			);
+		`);
+	}
+
+	async signup(rawUsername: string, password: string): Promise<AuthResult> {
+		const username = String(rawUsername ?? "").trim();
+		if (!USERNAME_PATTERN.test(username)) {
+			return {
+				ok: false,
+				error: "아이디는 영문/숫자/밑줄 3~20자로 입력하세요.",
+			};
+		}
+		if (typeof password !== "string" || password.length < PASSWORD_MIN) {
+			return {
+				ok: false,
+				error: `비밀번호는 ${PASSWORD_MIN}자 이상 입력하세요.`,
+			};
+		}
+		const exists = this.sql
+			.exec(`SELECT 1 FROM users WHERE username = ? COLLATE NOCASE`, username)
+			.toArray().length;
+		if (exists) return { ok: false, error: "이미 사용 중인 아이디입니다." };
+
+		const salt = crypto.getRandomValues(new Uint8Array(16));
+		const hash = await hashPassword(password, salt);
+		this.sql.exec(
+			`INSERT INTO users (username, salt, hash, created_at) VALUES (?, ?, ?, ?)`,
+			username,
+			toHex(salt),
+			toHex(hash),
+			Date.now(),
+		);
+		return this.createSession(username);
+	}
+
+	async login(rawUsername: string, password: string): Promise<AuthResult> {
+		const fail = {
+			ok: false,
+			error: "아이디 또는 비밀번호가 올바르지 않습니다.",
+		} as const;
+		const row = this.sql
+			.exec<{ username: string; salt: string; hash: string }>(
+				`SELECT username, salt, hash FROM users WHERE username = ? COLLATE NOCASE`,
+				String(rawUsername ?? "").trim(),
+			)
+			.toArray()[0];
+		if (!row || typeof password !== "string") return fail;
+
+		const hash = await hashPassword(password, fromHex(row.salt));
+		const same = crypto.subtle.timingSafeEqual(hash, fromHex(row.hash));
+		if (!same) return fail;
+		return this.createSession(row.username);
+	}
+
+	async getUser(token: string): Promise<string | null> {
+		if (!token) return null;
+		const row = this.sql
+			.exec<{ username: string; expires_at: number }>(
+				`SELECT username, expires_at FROM sessions WHERE token_hash = ?`,
+				await sha256(token),
+			)
+			.toArray()[0];
+		if (!row || row.expires_at < Date.now()) return null;
+		return row.username;
+	}
+
+	async logout(token: string) {
+		if (!token) return;
+		this.sql.exec(
+			`DELETE FROM sessions WHERE token_hash = ?`,
+			await sha256(token),
+		);
+	}
+
+	private async createSession(username: string): Promise<AuthResult> {
+		this.sql.exec(`DELETE FROM sessions WHERE expires_at < ?`, Date.now());
+		const token = toHex(crypto.getRandomValues(new Uint8Array(32)));
+		this.sql.exec(
+			`INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)`,
+			await sha256(token),
+			username,
+			Date.now() + SESSION_TTL_MS,
+		);
+		return { ok: true, token, username };
+	}
+}
+
+export const SESSION_MAX_AGE_SEC = SESSION_TTL_MS / 1000;

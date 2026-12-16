@@ -1,0 +1,362 @@
+import {
+	type Connection,
+	type ConnectionContext,
+	Server,
+	type WSMessage,
+} from "partyserver";
+
+import {
+	type ChatMessage,
+	type ClientMessage,
+	MAX_MESSAGE_LENGTH,
+	MAX_PROBLEM_LENGTH,
+	MAX_SOLUTION_LENGTH,
+	type Memo,
+	type Message,
+} from "../shared";
+
+const HISTORY_LIMIT = 100;
+/** Worker가 확인한 로그인 아이디를 채팅방 DO에 넘기는 헤더 */
+export const USER_HEADER = "x-chat-user";
+
+type ConnState = { name: string };
+
+type MessageRow = {
+	id: string;
+	user: string;
+	role: "user" | "system";
+	content: string;
+	createdAt: number;
+	pinnedAt: number | null;
+	pinnedBy: string | null;
+};
+
+const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
+	pinned_at AS pinnedAt, pinned_by AS pinnedBy`;
+
+const MEMO_COLUMNS = `id, problem, solution, status, author,
+	created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy`;
+
+/**
+ * 채팅방 Durable Object. 이 앱은 "main" 방 하나만 쓴다.
+ * 메시지, 고정 메시지, 메모를 모두 이 방의 SQLite에 저장한다.
+ */
+export class Chat extends Server<Env> {
+	static options = { hibernate: true };
+
+	messages: ChatMessage[] = [];
+
+	onStart() {
+		const sql = this.ctx.storage.sql;
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS messages (
+				id TEXT PRIMARY KEY,
+				user TEXT,
+				role TEXT,
+				content TEXT,
+				created_at INTEGER
+			)`,
+		);
+		// 이전 버전 테이블에 고정용 컬럼 추가
+		const columns = sql
+			.exec<{ name: string }>(`PRAGMA table_info(messages)`)
+			.toArray()
+			.map((c) => c.name);
+		if (!columns.includes("pinned_at")) {
+			sql.exec(`ALTER TABLE messages ADD COLUMN pinned_at INTEGER`);
+		}
+		if (!columns.includes("pinned_by")) {
+			sql.exec(`ALTER TABLE messages ADD COLUMN pinned_by TEXT`);
+		}
+
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS memos (
+				id TEXT PRIMARY KEY,
+				problem TEXT NOT NULL,
+				solution TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL DEFAULT 'open',
+				author TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				updated_by TEXT NOT NULL
+			)`,
+		);
+
+		this.messages = sql
+			.exec<MessageRow>(
+				`SELECT ${MESSAGE_COLUMNS} FROM messages ORDER BY created_at DESC LIMIT ?`,
+				HISTORY_LIMIT,
+			)
+			.toArray()
+			.reverse();
+	}
+
+	// ---------- 연결 ----------
+
+	onConnect(connection: Connection<ConnState>, ctx: ConnectionContext) {
+		const name = ctx.request.headers.get(USER_HEADER);
+		if (!name) {
+			connection.close(1008, "unauthorized");
+			return;
+		}
+		connection.setState({ name });
+
+		this.send(connection, {
+			type: "all",
+			messages: this.messages,
+			pinned: this.pinnedList(),
+			memos: this.memoList(),
+			me: { name, admin: this.isAdmin(name) },
+		});
+		// 같은 사람이 탭을 여러 개 열었으면 처음 한 번만 알린다
+		if (this.connectionCount(name, connection.id) === 0) {
+			this.announce(`${name}님이 입장했습니다.`);
+		}
+		this.syncPresence();
+	}
+
+	onClose(connection: Connection<ConnState>) {
+		const name = connection.state?.name;
+		// 마지막 탭까지 닫혔을 때만 퇴장 알림
+		if (name && this.connectionCount(name, connection.id) === 0) {
+			this.announce(`${name}님이 나갔습니다.`);
+		}
+		this.syncPresence(connection.id);
+	}
+
+	/** excludeId 연결을 빼고, 이 사람이 열어 둔 연결 수 */
+	connectionCount(name: string, excludeId: string) {
+		return [...this.getConnections<ConnState>()].filter(
+			(c) => c.id !== excludeId && c.state?.name === name,
+		).length;
+	}
+
+	/** wrangler.json의 ADMIN_USERS (쉼표로 여러 명) */
+	isAdmin(name: string) {
+		return String(this.env.ADMIN_USERS ?? "")
+			.split(",")
+			.map((s) => s.trim().toLowerCase())
+			.filter(Boolean)
+			.includes(name.toLowerCase());
+	}
+
+	onError(connection: Connection<ConnState>) {
+		this.syncPresence(connection.id);
+	}
+
+	onMessage(connection: Connection<ConnState>, raw: WSMessage) {
+		const user = connection.state?.name;
+		if (!user) return;
+
+		let msg: ClientMessage;
+		try {
+			msg = JSON.parse(raw as string);
+		} catch {
+			return;
+		}
+
+		switch (msg.type) {
+			case "add":
+				return this.addMessage(user, msg.id, msg.content);
+			case "delete":
+				return this.deleteMessage(connection, user, msg.id);
+			case "pin":
+				return this.pinMessage(user, msg.id, msg.pinned);
+			case "memo-save":
+				return this.saveMemo(connection, user, msg);
+			case "memo-delete":
+				return this.deleteMemo(connection, user, msg.id);
+		}
+	}
+
+	// ---------- 메시지 ----------
+
+	addMessage(user: string, id: unknown, rawContent: unknown) {
+		if (typeof rawContent !== "string") return;
+		const content = rawContent.trim().slice(0, MAX_MESSAGE_LENGTH);
+		if (!content) return;
+
+		const message: ChatMessage = {
+			id: String(id).slice(0, 32),
+			content,
+			user,
+			role: "user",
+			createdAt: Date.now(),
+			pinnedAt: null,
+			pinnedBy: null,
+		};
+
+		this.messages.push(message);
+		if (this.messages.length > HISTORY_LIMIT) this.messages.shift();
+		this.ctx.storage.sql.exec(
+			`INSERT OR IGNORE INTO messages (id, user, role, content, created_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+			message.id,
+			message.user,
+			message.role,
+			message.content,
+			message.createdAt,
+		);
+		this.broadcastJson({ type: "add", message });
+	}
+
+	findMessage(id: string) {
+		return this.ctx.storage.sql
+			.exec<MessageRow>(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ?`, String(id))
+			.toArray()[0];
+	}
+
+	deleteMessage(connection: Connection, user: string, id: string) {
+		const row = this.findMessage(id);
+		if (!row) return;
+		if (row.user !== user && !this.isAdmin(user)) {
+			return this.send(connection, {
+				type: "error",
+				error: "본인이 보낸 메시지만 삭제할 수 있습니다.",
+			});
+		}
+		this.ctx.storage.sql.exec(`DELETE FROM messages WHERE id = ?`, row.id);
+		this.messages = this.messages.filter((m) => m.id !== row.id);
+		this.broadcastJson({ type: "delete", id: row.id });
+		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
+	}
+
+	pinMessage(user: string, id: string, pinned: boolean) {
+		const row = this.findMessage(id);
+		if (!row || row.role !== "user") return;
+
+		const pinnedAt = pinned ? Date.now() : null;
+		const pinnedBy = pinned ? user : null;
+		this.ctx.storage.sql.exec(
+			`UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?`,
+			pinnedAt,
+			pinnedBy,
+			row.id,
+		);
+		const updated: ChatMessage = { ...row, pinnedAt, pinnedBy };
+		this.messages = this.messages.map((m) => (m.id === row.id ? updated : m));
+
+		this.broadcastJson({ type: "update", message: updated });
+		this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
+	}
+
+	pinnedList(): ChatMessage[] {
+		return this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT ${MESSAGE_COLUMNS} FROM messages
+				 WHERE pinned_at IS NOT NULL ORDER BY pinned_at DESC`,
+			)
+			.toArray();
+	}
+
+	// ---------- 메모 ----------
+
+	saveMemo(
+		connection: Connection,
+		user: string,
+		msg: Extract<ClientMessage, { type: "memo-save" }>,
+	) {
+		const problem = String(msg.problem ?? "").trim().slice(0, MAX_PROBLEM_LENGTH);
+		const solution = String(msg.solution ?? "").trim().slice(0, MAX_SOLUTION_LENGTH);
+		const status = msg.status === "resolved" ? "resolved" : "open";
+		if (!problem) {
+			return this.send(connection, { type: "error", error: "문제 내용을 입력하세요." });
+		}
+
+		const now = Date.now();
+		const sql = this.ctx.storage.sql;
+		const exists =
+			msg.id && sql.exec(`SELECT 1 FROM memos WHERE id = ?`, String(msg.id)).toArray().length;
+
+		if (exists) {
+			sql.exec(
+				`UPDATE memos SET problem = ?, solution = ?, status = ?, updated_at = ?, updated_by = ?
+				 WHERE id = ?`,
+				problem,
+				solution,
+				status,
+				now,
+				user,
+				String(msg.id),
+			);
+		} else {
+			sql.exec(
+				`INSERT INTO memos (id, problem, solution, status, author, created_at, updated_at, updated_by)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				crypto.randomUUID(),
+				problem,
+				solution,
+				status,
+				user,
+				now,
+				now,
+				user,
+			);
+		}
+		this.broadcastJson({ type: "memos", memos: this.memoList() });
+	}
+
+	deleteMemo(connection: Connection, user: string, id: string) {
+		const row = this.ctx.storage.sql
+			.exec<{ author: string }>(`SELECT author FROM memos WHERE id = ?`, String(id))
+			.toArray()[0];
+		if (!row) return;
+		if (row.author !== user && !this.isAdmin(user)) {
+			return this.send(connection, {
+				type: "error",
+				error: "메모를 쓴 사람만 삭제할 수 있습니다.",
+			});
+		}
+		this.ctx.storage.sql.exec(`DELETE FROM memos WHERE id = ?`, String(id));
+		this.broadcastJson({ type: "memos", memos: this.memoList() });
+	}
+
+	memoList(): Memo[] {
+		// 미해결을 위로, 그 안에서는 최근 수정 순
+		return this.ctx.storage.sql
+			.exec<Memo>(
+				`SELECT ${MEMO_COLUMNS} FROM memos
+				 ORDER BY status = 'resolved', updated_at DESC`,
+			)
+			.toArray();
+	}
+
+	// ---------- 공통 ----------
+
+	send(connection: Connection, message: Message) {
+		connection.send(JSON.stringify(message));
+	}
+
+	broadcastJson(message: Message, exclude?: string[]) {
+		this.broadcast(JSON.stringify(message), exclude);
+	}
+
+	/** 입장/퇴장 같은 시스템 메시지 (저장하지 않음) */
+	announce(content: string) {
+		this.broadcastJson({
+			type: "add",
+			message: {
+				id: crypto.randomUUID(),
+				content,
+				user: "",
+				role: "system",
+				createdAt: Date.now(),
+			},
+		});
+	}
+
+	syncPresence(excludeId?: string) {
+		// 탭을 여러 개 연 사람도 한 번만
+		const users = [
+			...new Set(
+				[...this.getConnections<ConnState>()]
+					.filter((c) => c.id !== excludeId && c.state?.name)
+					.map((c) => c.state!.name),
+			),
+		];
+		this.broadcastJson(
+			{ type: "presence", users },
+			excludeId ? [excludeId] : undefined,
+		);
+	}
+}
