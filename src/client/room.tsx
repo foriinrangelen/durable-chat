@@ -1,20 +1,30 @@
 import { usePartySocket } from "partysocket/react";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 
 import {
 	type ChatMessage,
 	CLOSE_REASON,
 	type ClientMessage,
-	MAX_MESSAGE_LENGTH,
 	type Memo,
 	type Message,
 	ROOM,
 } from "../shared";
-import { PasswordModal } from "./account";
+import { NotifyModal, PasswordModal } from "./account";
 import { api } from "./api";
+import { Composer } from "./composer";
 import { formatTime } from "./format";
 import { MemoBoard, type MemoFilter, MemoModal } from "./memo";
+import { mentionsMe, renderWithMentions } from "./mention";
+import {
+	loadNotifySettings,
+	type NotifySettings,
+	playChime,
+	saveNotifySettings,
+	setUnreadTitle,
+	showNotification,
+	unlockSound,
+} from "./notify";
 import { Empty, Icon, Menu, Modal, useConfirm, useMediaQuery, useToast } from "./ui";
 
 const FILTER_KEY = "chat:memo-filter";
@@ -45,7 +55,9 @@ export function ChatRoom({
 	const [isAdmin, setIsAdmin] = useState(admin);
 	const [passwordOpen, setPasswordOpen] = useState(false);
 	const [loaded, setLoaded] = useState(false); // 서버에서 처음 목록을 받았는지
-	const [draft, setDraft] = useState("");
+	const [allUsers, setAllUsers] = useState<string[]>([]); // 멘션 자동완성용
+	const [notify, setNotifyState] = useState<NotifySettings>(loadNotifySettings);
+	const [notifyOpen, setNotifyOpen] = useState(false);
 	const [sheet, setSheet] = useState<"pinned" | "memo" | null>(null);
 	const [memoModal, setMemoModal] = useState<{ memo: Memo | null } | null>(null);
 	const [actionFor, setActionFor] = useState<ChatMessage | null>(null);
@@ -66,6 +78,62 @@ export function ChatRoom({
 	const hasMoreRef = useRef(hasMore);
 	hasMoreRef.current = hasMore;
 	const loadingOlderRef = useRef(false);
+	const notifyRef = useRef(notify);
+	notifyRef.current = notify;
+	const unread = useRef({ count: 0, mentioned: false });
+
+	const setNotify = (n: NotifySettings) => {
+		saveNotifySettings(n);
+		setNotifyState(n);
+	};
+
+	const loadUsers = () =>
+		api<{ users: string[] }>("/api/users").then((r) => r.ok && r.users && setAllUsers(r.users));
+
+	useEffect(() => {
+		loadUsers();
+		// 브라우저는 사용자가 한 번 누른 뒤에야 소리를 허락한다
+		const unlock = () => unlockSound();
+		document.addEventListener("pointerdown", unlock, { once: true });
+		document.addEventListener("keydown", unlock, { once: true });
+		// 이 탭으로 돌아오면 안 읽은 개수 초기화
+		const reset = () => {
+			if (!isAway()) {
+				unread.current = { count: 0, mentioned: false };
+				setUnreadTitle(0, false);
+			}
+		};
+		document.addEventListener("visibilitychange", reset);
+		window.addEventListener("focus", reset);
+		return () => {
+			document.removeEventListener("visibilitychange", reset);
+			window.removeEventListener("focus", reset);
+			setUnreadTitle(0, false);
+		};
+	}, []);
+
+	/** 채팅을 안 보고 있는지 (다른 탭, 최소화, 관리자 페이지) */
+	const isAway = () => document.visibilityState !== "visible" || listRef.current?.offsetParent === null;
+
+	/** 다른 사람이 보낸 새 메시지 */
+	const onIncoming = (m: ChatMessage) => {
+		const mentioned = mentionsMe(m.content, user);
+		if (!isAway()) return;
+		unread.current = {
+			count: unread.current.count + 1,
+			mentioned: unread.current.mentioned || mentioned,
+		};
+		setUnreadTitle(unread.current.count, unread.current.mentioned);
+		const { mode, sound } = notifyRef.current;
+		if (mode === "all" || (mode === "mention" && mentioned)) {
+			if (sound) playChime(mentioned);
+			showNotification(
+				mentioned ? `${m.user}님이 부름` : `${m.user}님의 메시지`,
+				m.content.slice(0, 120),
+				"chat-message",
+			);
+		}
+	};
 
 	useEffect(() => {
 		const on = () => setOnline(true);
@@ -143,9 +211,11 @@ export function ChatRoom({
 					break;
 				}
 				case "add":
+					if (messagesRef.current.some((m) => m.id === msg.message.id)) break;
 					setMessages((prev) =>
 						prev.some((m) => m.id === msg.message.id) ? prev : [...prev, msg.message],
 					);
+					if (msg.message.role === "user" && msg.message.user !== user) onIncoming(msg.message);
 					break;
 				case "update":
 					setMessages((prev) => prev.map((m) => (m.id === msg.message.id ? msg.message : m)));
@@ -161,6 +231,8 @@ export function ChatRoom({
 					break;
 				case "presence":
 					setUsers(msg.users);
+					// 새로 가입한 사람이 들어오면 멘션 목록 갱신
+					if (msg.users.some((n) => !knownRef.current.has(n.toLowerCase()))) loadUsers();
 					break;
 				case "error":
 					toast({ text: msg.error, tone: "error" });
@@ -268,14 +340,19 @@ export function ChatRoom({
 		onLogout();
 	};
 
-	const submit = (e: React.FormEvent) => {
-		e.preventDefault();
-		const content = draft.trim();
-		if (!content) return;
+	const sendMessage = (content: string) => {
 		stickToBottom.current = true;
 		send({ type: "add", id: nanoid(12), content });
-		setDraft("");
 	};
+
+	// 멘션으로 강조할 아이디 (가입한 사람 + 메시지를 보낸 적 있는 사람)
+	const known = useMemo(() => {
+		const set = new Set(allUsers.map((n) => n.toLowerCase()));
+		for (const m of messages) if (m.user) set.add(m.user.toLowerCase());
+		return set;
+	}, [allUsers, messages]);
+	const knownRef = useRef(known);
+	knownRef.current = known;
 
 	const openMemo = (memo: Memo | null) => setMemoModal({ memo });
 	const openCount = memos.filter((m) => m.status === "open").length;
@@ -344,6 +421,18 @@ export function ChatRoom({
 					>
 						{(close) => (
 							<>
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-item"
+									onClick={() => {
+										close();
+										setNotifyOpen(true);
+									}}
+								>
+									<Icon.bell size={16} />
+									알림 설정
+								</button>
 								<button
 									type="button"
 									role="menuitem"
@@ -428,6 +517,8 @@ export function ChatRoom({
 								m={m}
 								prev={messages[i - 1]}
 								mine={m.user === user}
+								me={user}
+								known={known}
 								canDelete={m.user === user || isAdmin}
 								onPin={() => togglePin(m)}
 								onDelete={() => askDelete(m)}
@@ -435,27 +526,13 @@ export function ChatRoom({
 							/>
 						))}
 					</div>
-					<form className="composer" onSubmit={submit}>
-						<div className="composer-box">
-							<input
-								className="composer-input"
-								value={draft}
-								onChange={(e) => setDraft(e.target.value)}
-								maxLength={MAX_MESSAGE_LENGTH}
-								placeholder={`${user}님, 메시지를 입력하세요...`}
-								autoComplete="off"
-								aria-label="메시지 입력"
-							/>
-							<button
-								type="submit"
-								className="btn primary pill send-btn"
-								disabled={!connected || !draft.trim()}
-							>
-								<Icon.send size={16} />
-								<span className="send-label">보내기</span>
-							</button>
-						</div>
-					</form>
+					<Composer
+						user={user}
+						users={allUsers}
+						online={users}
+						connected={connected}
+						onSend={sendMessage}
+					/>
 				</section>
 			</div>
 
@@ -519,6 +596,9 @@ export function ChatRoom({
 			)}
 
 			{passwordOpen && <PasswordModal onClose={() => setPasswordOpen(false)} />}
+			{notifyOpen && (
+				<NotifyModal settings={notify} onChange={setNotify} onClose={() => setNotifyOpen(false)} />
+			)}
 
 			{memoModal && (
 				<MemoModal
@@ -538,6 +618,8 @@ function MessageItem({
 	m,
 	prev,
 	mine,
+	me,
+	known,
 	canDelete,
 	onPin,
 	onDelete,
@@ -546,6 +628,8 @@ function MessageItem({
 	m: ChatMessage;
 	prev?: ChatMessage;
 	mine: boolean;
+	me: string;
+	known: Set<string>;
 	canDelete: boolean;
 	onPin: () => void;
 	onDelete: () => void;
@@ -561,11 +645,14 @@ function MessageItem({
 	// 같은 사람이 이어서 보낸 메시지는 이름을 한 번만 보여 준다
 	const showName = !mine && (!prev || prev.role === "system" || prev.user !== m.user);
 	const isPinned = !!m.pinnedAt;
+	const mentioned = !mine && mentionsMe(m.content, me);
 
 	return (
 		<div
 			id={`msg-${m.id}`}
-			className={["msg", mine && "mine", isPinned && "pinned"].filter(Boolean).join(" ")}
+			className={["msg", mine && "mine", isPinned && "pinned", mentioned && "mentioned"]
+				.filter(Boolean)
+				.join(" ")}
 		>
 			{showName && <div className="name">{m.user}</div>}
 			{isPinned && (
@@ -576,7 +663,7 @@ function MessageItem({
 			)}
 			<div className="line">
 				<div className="bubble" onClick={() => isTouch() && onOpenActions()}>
-					{m.content}
+					{renderWithMentions(m.content, me, known)}
 				</div>
 				<time className="time" title={new Date(m.createdAt).toLocaleString("ko-KR")}>
 					{formatTime(m.createdAt)}

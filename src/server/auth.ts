@@ -292,6 +292,14 @@ export class Auth extends DurableObject<Env> {
 		return { ok: true };
 	}
 
+	/** 멘션 자동완성용 아이디 목록 */
+	listUsernames(): string[] {
+		return this.sql
+			.exec<{ username: string }>(`SELECT username FROM users ORDER BY username COLLATE NOCASE`)
+			.toArray()
+			.map((r) => r.username);
+	}
+
 	// ---------- 관리자 ----------
 
 	listUsers(): Omit<AdminUser, "admin" | "online">[] {

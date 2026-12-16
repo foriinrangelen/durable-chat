@@ -200,6 +200,10 @@ async function handleApi(request: Request, env: Env, pathname: string) {
 		return json({ username: session.username, admin: isAdmin(env, session.username) });
 	}
 
+	if (pathname === "/api/users" && request.method === "GET") {
+		return json({ users: await authStub(env).listUsernames() });
+	}
+
 	if (pathname === "/api/password" && request.method === "POST") {
 		const body = await readBody<{ current?: string; next?: string }>(request);
 		if (!body) return error("잘못된 요청입니다.");

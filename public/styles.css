@@ -564,6 +564,38 @@ b {
 	color: var(--red-600);
 }
 
+.field-help {
+	margin-top: 8px;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--gray-500);
+}
+
+.check-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 14.5px;
+	font-weight: 700;
+	color: var(--gray-800);
+	cursor: pointer;
+}
+
+.check-row input {
+	width: 18px;
+	height: 18px;
+	accent-color: var(--primary);
+}
+
+.push-right {
+	margin-left: auto;
+}
+
+.notice.ok {
+	background: var(--green-50);
+	color: var(--green-700);
+}
+
 /* 태그 */
 .tag {
 	display: inline-flex;
@@ -1427,6 +1459,55 @@ b {
 	color: var(--gray-400);
 }
 
+/* 멘션 자동완성 */
+.composer {
+	position: relative;
+}
+
+.mention-pop {
+	position: absolute;
+	left: 16px;
+	bottom: calc(100% - 4px);
+	z-index: 5;
+	min-width: 240px;
+	max-width: calc(100% - 32px);
+	margin: 0;
+	padding: 6px;
+	list-style: none;
+	border: 1px solid var(--gray-200);
+	border-radius: 16px;
+	background: #fff;
+	box-shadow: var(--shadow-card), var(--shadow-soft);
+	animation: pop 0.12s ease-out;
+}
+
+.mention-option {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 38px;
+	padding: 0 12px;
+	border-radius: 10px;
+	font-size: 14px;
+	color: var(--gray-800);
+	cursor: pointer;
+}
+
+.mention-option.active {
+	background: var(--primary-50);
+	color: var(--primary-700);
+}
+
+.mention-option svg {
+	color: var(--primary);
+}
+
+.mention-hint {
+	margin-left: auto;
+	font-size: 12px;
+	color: var(--gray-400);
+}
+
 /* 말풍선 */
 .msg {
 	display: flex;
@@ -1510,6 +1591,31 @@ b {
 	font-size: 12px;
 	font-weight: 600;
 	color: var(--gray-500);
+}
+
+/* @멘션 */
+.mention {
+	padding: 0 3px;
+	border-radius: 5px;
+	background: var(--primary-50);
+	color: var(--primary);
+	font-weight: 700;
+}
+
+.mention.me {
+	background: var(--amber-50);
+	color: var(--amber-700);
+}
+
+.msg.mine .mention {
+	background: rgba(255, 255, 255, 0.18);
+	color: #fff;
+}
+
+/* 나를 부른 메시지 */
+.msg.mentioned .bubble {
+	border-color: var(--amber);
+	background: #fffbf0;
 }
 
 /* 고정 목록에서 눌러 이동했을 때 잠깐 강조 */

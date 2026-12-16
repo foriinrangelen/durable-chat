@@ -3,7 +3,14 @@ import React, { useState } from "react";
 import { PASSWORD_MIN } from "../shared";
 import { api } from "./api";
 import { Field } from "./auth";
-import { Icon, Modal, useToast } from "./ui";
+import {
+	type NotifyMode,
+	type NotifySettings,
+	notificationSupport,
+	playChime,
+	unlockSound,
+} from "./notify";
+import { Icon, Modal, Segmented, useToast } from "./ui";
 
 type Values = { current: string; next: string; confirm: string };
 type Errors = Partial<Record<keyof Values, string>>;
@@ -93,6 +100,109 @@ export function PasswordModal({ onClose }: { onClose: () => void }) {
 					</p>
 				)}
 			</form>
+		</Modal>
+	);
+}
+
+/** 알림 설정: 어떤 메시지에 알릴지, 소리, 브라우저 알림 권한 */
+export function NotifyModal({
+	settings,
+	onChange,
+	onClose,
+}: {
+	settings: NotifySettings;
+	onChange: (s: NotifySettings) => void;
+	onClose: () => void;
+}) {
+	const support = notificationSupport();
+	const [permission, setPermission] = useState<NotificationPermission | "none">(
+		support === "ok" ? Notification.permission : "none",
+	);
+
+	const ask = async () => {
+		if (support !== "ok") return;
+		setPermission(await Notification.requestPermission());
+	};
+
+	return (
+		<Modal
+			title="알림 설정"
+			size="sm"
+			onClose={onClose}
+			footer={
+				<button type="button" className="btn primary" data-autofocus onClick={onClose}>
+					확인
+				</button>
+			}
+		>
+			<div className="form">
+				<div>
+					<span className="field-label">다른 탭을 보고 있을 때 알릴 메시지</span>
+					<Segmented<NotifyMode>
+						label="알릴 메시지"
+						value={settings.mode}
+						onChange={(mode) => onChange({ ...settings, mode })}
+						options={[
+							{ value: "all", label: "모든 메시지" },
+							{ value: "mention", label: "나를 부를 때" },
+							{ value: "off", label: "끄기" },
+						]}
+					/>
+					<p className="field-help">
+						"나를 부를 때"는 <b>@내아이디</b> 또는 <b>@all</b>이 들어간 메시지입니다. 탭 제목에는 항상 안 읽은
+						개수가 표시돼요.
+					</p>
+				</div>
+
+				<label className="check-row">
+					<input
+						type="checkbox"
+						checked={settings.sound}
+						onChange={(e) => onChange({ ...settings, sound: e.target.checked })}
+					/>
+					<span>알림 소리</span>
+					<button
+						type="button"
+						className="btn secondary sm push-right"
+						onClick={() => {
+							unlockSound();
+							playChime(true);
+						}}
+					>
+						들어 보기
+					</button>
+				</label>
+
+				<div className="permission-box">
+					<span className="field-label">브라우저 알림 (화면 구석에 뜨는 알림)</span>
+					{support === "insecure" ? (
+						<p className="notice">
+							<Icon.alert size={16} />
+							지금 주소(http)에서는 브라우저가 알림을 막습니다. 배포한 주소(https)에서 쓸 수 있어요. 탭 제목 개수와
+							소리는 그대로 동작합니다.
+						</p>
+					) : support === "unsupported" ? (
+						<p className="notice">
+							<Icon.alert size={16} />이 브라우저는 알림을 지원하지 않습니다.
+						</p>
+					) : permission === "granted" ? (
+						<p className="notice ok">
+							<Icon.check size={16} />
+							브라우저 알림이 켜져 있습니다.
+						</p>
+					) : permission === "denied" ? (
+						<p className="notice error">
+							<Icon.alert size={16} />
+							브라우저에서 이 사이트의 알림이 차단돼 있습니다. 주소창 왼쪽 자물쇠 아이콘에서 허용으로 바꾸세요.
+						</p>
+					) : (
+						<button type="button" className="btn secondary block" onClick={ask}>
+							<Icon.bell size={16} />
+							브라우저 알림 허용하기
+						</button>
+					)}
+				</div>
+			</div>
 		</Modal>
 	);
 }
