@@ -11,8 +11,12 @@ import {
 	type ClientMessage,
 	HISTORY_PAGE,
 	IMAGE_KEY_RE,
+	EDIT_WINDOW_MS,
+	MAX_LOCATION_LENGTH,
 	MAX_MESSAGE_LENGTH,
 	MAX_PROBLEM_LENGTH,
+	SEARCH_LIMIT,
+	USERNAME_PATTERN,
 	MAX_SOLUTION_LENGTH,
 	type Memo,
 	type Message,
@@ -49,13 +53,14 @@ type MessageRow = {
 	image: string | null;
 	imageW: number | null;
 	imageH: number | null;
+	editedAt: number | null;
 };
 
 const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
 	pinned_at AS pinnedAt, pinned_by AS pinnedBy,
-	image, image_w AS imageW, image_h AS imageH`;
+	image, image_w AS imageW, image_h AS imageH, edited_at AS editedAt`;
 
-const MEMO_COLUMNS = `id, problem, solution, status, author,
+const MEMO_COLUMNS = `id, problem, solution, status, assignee, location, author,
 	created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy`;
 
 /**
@@ -95,6 +100,9 @@ export class Chat extends Server<Env> {
 			sql.exec(`ALTER TABLE messages ADD COLUMN image_w INTEGER`);
 			sql.exec(`ALTER TABLE messages ADD COLUMN image_h INTEGER`);
 		}
+		if (!columns.includes("edited_at")) {
+			sql.exec(`ALTER TABLE messages ADD COLUMN edited_at INTEGER`);
+		}
 
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS memos (
@@ -108,6 +116,16 @@ export class Chat extends Server<Env> {
 				updated_by TEXT NOT NULL
 			)`,
 		);
+		const memoColumns = sql
+			.exec<{ name: string }>(`PRAGMA table_info(memos)`)
+			.toArray()
+			.map((c) => c.name);
+		if (!memoColumns.includes("assignee")) {
+			sql.exec(`ALTER TABLE memos ADD COLUMN assignee TEXT`);
+		}
+		if (!memoColumns.includes("location")) {
+			sql.exec(`ALTER TABLE memos ADD COLUMN location TEXT NOT NULL DEFAULT ''`);
+		}
 
 		this.messages = sql
 			.exec<MessageRow>(
@@ -259,6 +277,10 @@ export class Chat extends Server<Env> {
 				return this.addMessage(connection, user, msg);
 			case "delete":
 				return this.deleteMessage(connection, user, msg.id);
+			case "edit":
+				return this.editMessage(connection, user, msg.id, msg.content);
+			case "search":
+				return this.search(connection, msg.query);
 			case "pin":
 				return this.pinMessage(user, msg.id, msg.pinned);
 			case "history":
@@ -309,6 +331,7 @@ export class Chat extends Server<Env> {
 			image,
 			imageW,
 			imageH,
+			editedAt: null,
 		};
 
 		// 같은 id로 두 번 오면(재전송) 무시
@@ -414,6 +437,63 @@ export class Chat extends Server<Env> {
 		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
 	}
 
+	editMessage(connection: Connection, user: string, id: string, rawContent: unknown) {
+		const row = this.findMessage(id);
+		if (!row || row.role !== "user") return;
+		// 관리자도 남의 메시지는 고칠 수 없다 (지우기만 가능)
+		if (row.user !== user) {
+			return this.send(connection, { type: "error", error: "본인이 보낸 메시지만 고칠 수 있습니다." });
+		}
+		if (Date.now() - row.createdAt > EDIT_WINDOW_MS) {
+			return this.send(connection, {
+				type: "error",
+				error: "보낸 지 24시간이 지난 메시지는 고칠 수 없습니다.",
+			});
+		}
+		const content =
+			typeof rawContent === "string" ? rawContent.trim().slice(0, MAX_MESSAGE_LENGTH) : "";
+		if (!content && !row.image) {
+			return this.send(connection, { type: "error", error: "내용을 입력하세요." });
+		}
+		if (content === row.content) return;
+
+		const editedAt = Date.now();
+		this.ctx.storage.sql.exec(
+			`UPDATE messages SET content = ?, edited_at = ? WHERE id = ?`,
+			content,
+			editedAt,
+			row.id,
+		);
+		const updated: ChatMessage = { ...row, content, editedAt };
+		this.messages = this.messages.map((m) => (m.id === row.id ? updated : m));
+		this.broadcastJson({ type: "update", message: updated });
+		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
+	}
+
+	/** 대화 검색: 내용이나 보낸 사람 (최근 것부터) */
+	search(connection: Connection, rawQuery: unknown) {
+		const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 50) : "";
+		if (!query) return this.send(connection, { type: "search", query, results: [], more: false });
+		// LIKE의 %, _ 를 글자 그대로 찾게
+		const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+		const rows = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT ${MESSAGE_COLUMNS} FROM messages
+				 WHERE role = 'user' AND (content LIKE ? ESCAPE '\\' OR user LIKE ? ESCAPE '\\')
+				 ORDER BY created_at DESC LIMIT ?`,
+				pattern,
+				pattern,
+				SEARCH_LIMIT + 1,
+			)
+			.toArray();
+		this.send(connection, {
+			type: "search",
+			query,
+			results: rows.slice(0, SEARCH_LIMIT),
+			more: rows.length > SEARCH_LIMIT,
+		});
+	}
+
 	pinMessage(user: string, id: string, pinned: boolean) {
 		const row = this.findMessage(id);
 		if (!row || row.role !== "user") return;
@@ -452,6 +532,9 @@ export class Chat extends Server<Env> {
 		const problem = String(msg.problem ?? "").trim().slice(0, MAX_PROBLEM_LENGTH);
 		const solution = String(msg.solution ?? "").trim().slice(0, MAX_SOLUTION_LENGTH);
 		const status = msg.status === "resolved" ? "resolved" : "open";
+		const assignee =
+			typeof msg.assignee === "string" && USERNAME_PATTERN.test(msg.assignee) ? msg.assignee : null;
+		const location = String(msg.location ?? "").trim().slice(0, MAX_LOCATION_LENGTH);
 		if (!problem) {
 			return this.send(connection, { type: "error", error: "문제 내용을 입력하세요." });
 		}
@@ -463,23 +546,28 @@ export class Chat extends Server<Env> {
 
 		if (exists) {
 			sql.exec(
-				`UPDATE memos SET problem = ?, solution = ?, status = ?, updated_at = ?, updated_by = ?
-				 WHERE id = ?`,
+				`UPDATE memos SET problem = ?, solution = ?, status = ?, assignee = ?, location = ?,
+				 updated_at = ?, updated_by = ? WHERE id = ?`,
 				problem,
 				solution,
 				status,
+				assignee,
+				location,
 				now,
 				user,
 				String(msg.id),
 			);
 		} else {
 			sql.exec(
-				`INSERT INTO memos (id, problem, solution, status, author, created_at, updated_at, updated_by)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO memos (id, problem, solution, status, assignee, location,
+				 author, created_at, updated_at, updated_by)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				crypto.randomUUID(),
 				problem,
 				solution,
 				status,
+				assignee,
+				location,
 				user,
 				now,
 				now,

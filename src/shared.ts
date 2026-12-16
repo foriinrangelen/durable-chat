@@ -12,6 +12,8 @@ export type ChatMessage = {
 	/** 사진 크기. 불러오기 전에 자리를 잡아 두려고 */
 	imageW?: number | null;
 	imageH?: number | null;
+	/** 마지막으로 고친 시각 */
+	editedAt?: number | null;
 };
 
 export type MemoStatus = "open" | "resolved";
@@ -22,6 +24,10 @@ export type Memo = {
 	problem: string;
 	solution: string;
 	status: MemoStatus;
+	/** 맡은 사람 (아이디) */
+	assignee: string | null;
+	/** 장소 (예: 2강의실) */
+	location: string;
 	author: string;
 	createdAt: number;
 	updatedAt: number;
@@ -38,7 +44,9 @@ export type ClientMessage =
 			imageSize?: [number, number];
 	  }
 	| { type: "delete"; id: string }
+	| { type: "edit"; id: string; content: string }
 	| { type: "pin"; id: string; pinned: boolean }
+	| { type: "search"; query: string }
 	/** before보다 오래된 메시지. untilId가 있으면 그 메시지까지 한 번에 */
 	| { type: "history"; before: number; untilId?: string }
 	| {
@@ -47,6 +55,8 @@ export type ClientMessage =
 			problem: string;
 			solution: string;
 			status: MemoStatus;
+			assignee?: string | null;
+			location?: string;
 	  }
 	| { type: "memo-delete"; id: string };
 
@@ -75,6 +85,7 @@ export type Message =
 	| { type: "delete"; id: string }
 	| { type: "pinned"; pinned: ChatMessage[] }
 	| { type: "memos"; memos: Memo[] }
+	| { type: "search"; query: string; results: ChatMessage[]; more: boolean }
 	| { type: "presence"; users: string[] }
 	| { type: "error"; error: string };
 
@@ -86,6 +97,11 @@ export const PASSWORD_MIN = 4;
 export const MAX_MESSAGE_LENGTH = 500;
 export const MAX_PROBLEM_LENGTH = 1000;
 export const MAX_SOLUTION_LENGTH = 2000;
+export const MAX_LOCATION_LENGTH = 40;
+/** 대화 검색 결과 최대 개수 */
+export const SEARCH_LIMIT = 50;
+/** 메시지를 고칠 수 있는 시간 (보낸 뒤 24시간) */
+export const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** 사진 한 장 최대 크기 (브라우저에서 줄인 뒤 기준) */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** 업로드한 사진의 R2 키 모양 */

@@ -1,12 +1,13 @@
 import React, { useState } from "react";
 
 import {
+	MAX_LOCATION_LENGTH,
 	MAX_PROBLEM_LENGTH,
 	MAX_SOLUTION_LENGTH,
 	type Memo,
 	type MemoStatus,
 } from "../shared";
-import { formatTime } from "./format";
+import { formatDateTime, formatTime } from "./format";
 import { Empty, Icon, Modal, Segmented, useConfirm } from "./ui";
 
 export type MemoFilter = "all" | "open" | "resolved";
@@ -19,21 +20,66 @@ const EMPTY_TEXT: Record<MemoFilter, string> = {
 	resolved: "해결된 메모가 아직 없습니다.",
 };
 
+/** 엑셀에서 열 수 있는 CSV로 내려받기 */
+export function downloadMemosCsv(memos: Memo[]) {
+	const cell = (v: string) => {
+		// 엑셀이 수식으로 읽지 않게 (=, +, -, @로 시작하면 앞에 ' )
+		const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+		return `"${safe.replace(/"/g, '""')}"`;
+	};
+	const header = ["상태", "문제", "해결 방법", "장소", "담당", "작성자", "작성 시각", "마지막 수정", "수정 시각"];
+	const rows = memos.map((m) => [
+		STATUS_LABEL[m.status],
+		m.problem,
+		m.solution,
+		m.location,
+		m.assignee ?? "",
+		m.author,
+		formatDateTime(m.createdAt),
+		m.updatedBy,
+		formatDateTime(m.updatedAt),
+	]);
+	const csv = [header, ...rows].map((r) => r.map(cell).join(",")).join("\r\n");
+	// 앞의 BOM이 있어야 엑셀이 한글을 깨뜨리지 않는다
+	const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	const d = new Date();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	a.href = url;
+	a.download = `메모_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.csv`;
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** 필터 + 메모 카드 목록 */
 export function MemoBoard({
 	memos,
+	user,
 	filter,
 	onFilter,
 	onOpen,
 }: {
 	memos: Memo[];
+	user: string;
 	filter: MemoFilter;
 	onFilter: (f: MemoFilter) => void;
 	onOpen: (memo: Memo) => void;
 }) {
+	const [query, setQuery] = useState("");
+	const [mineOnly, setMineOnly] = useState(false);
+	const q = query.trim().toLowerCase();
+	const matches = (m: Memo) =>
+		(!mineOnly || m.assignee === user) &&
+		(!q ||
+			[m.problem, m.solution, m.location, m.assignee ?? "", m.author].some((t) =>
+				t.toLowerCase().includes(q),
+			));
+	const searched = memos.filter(matches);
 	const count = (f: MemoFilter) =>
-		f === "all" ? memos.length : memos.filter((m) => m.status === f).length;
-	const shown = filter === "all" ? memos : memos.filter((m) => m.status === filter);
+		f === "all" ? searched.length : searched.filter((m) => m.status === f).length;
+	const shown = filter === "all" ? searched : searched.filter((m) => m.status === filter);
+	const narrowed = !!q || mineOnly;
 
 	return (
 		<div className="memo-board">
@@ -51,8 +97,42 @@ export function MemoBoard({
 					),
 				}))}
 			/>
+			<div className="memo-tools">
+				<div className="search-box sm">
+					<Icon.search size={16} />
+					<input
+						className="search-input"
+						type="search"
+						value={query}
+						onChange={(e) => setQuery(e.target.value)}
+						placeholder="메모 검색 (내용·장소·담당)"
+						aria-label="메모 검색"
+					/>
+				</div>
+				<button
+					type="button"
+					className={mineOnly ? "chip on" : "chip"}
+					aria-pressed={mineOnly}
+					onClick={() => setMineOnly((v) => !v)}
+					title="내가 담당인 메모만"
+				>
+					내 담당
+				</button>
+				<button
+					type="button"
+					className="icon-btn"
+					aria-label="CSV로 내려받기"
+					title="CSV로 내려받기 (엑셀)"
+					disabled={memos.length === 0}
+					onClick={() => downloadMemosCsv(shown.length ? shown : memos)}
+				>
+					<Icon.download size={17} />
+				</button>
+			</div>
 			{shown.length === 0 ? (
-				<Empty icon={<Icon.note size={20} />}>{EMPTY_TEXT[filter]}</Empty>
+				<Empty icon={<Icon.note size={20} />}>
+					{narrowed && memos.length ? "조건에 맞는 메모가 없습니다." : EMPTY_TEXT[filter]}
+				</Empty>
 			) : (
 				<ul className="card-list">
 					{shown.map((m) => (
@@ -70,6 +150,22 @@ export function MemoBoard({
 								) : (
 									<span className="item-text muted">해결 방법 미작성</span>
 								)}
+								{(m.location || m.assignee) && (
+									<span className="memo-chips">
+										{m.location && (
+											<span className="memo-chip">
+												<Icon.mapPin size={12} />
+												{m.location}
+											</span>
+										)}
+										{m.assignee && (
+											<span className={m.assignee === user ? "memo-chip me" : "memo-chip"}>
+												<Icon.user size={12} />
+												{m.assignee === user ? "내 담당" : m.assignee}
+											</span>
+										)}
+									</span>
+								)}
 								<span className="item-meta">
 									{m.updatedBy} · {formatTime(m.updatedAt)}
 								</span>
@@ -86,6 +182,7 @@ export function MemoBoard({
 export function MemoModal({
 	memo,
 	user,
+	users,
 	isAdmin,
 	onSave,
 	onDelete,
@@ -93,8 +190,17 @@ export function MemoModal({
 }: {
 	memo: Memo | null;
 	user: string;
+	/** 담당자로 고를 수 있는 아이디 */
+	users: string[];
 	isAdmin: boolean;
-	onSave: (data: { id?: string; problem: string; solution: string; status: MemoStatus }) => void;
+	onSave: (data: {
+		id?: string;
+		problem: string;
+		solution: string;
+		status: MemoStatus;
+		assignee: string | null;
+		location: string;
+	}) => void;
 	onDelete: (id: string) => void;
 	onClose: () => void;
 }) {
@@ -102,6 +208,12 @@ export function MemoModal({
 	const [problem, setProblem] = useState(memo?.problem ?? "");
 	const [solution, setSolution] = useState(memo?.solution ?? "");
 	const [status, setStatus] = useState<MemoStatus>(memo?.status ?? "open");
+	const [location, setLocation] = useState(memo?.location ?? "");
+	const [assignee, setAssignee] = useState(memo?.assignee ?? "");
+	// 목록에 없는(탈퇴한) 담당자도 그대로 보이게
+	const assigneeOptions = [...new Set([...users, ...(memo?.assignee ? [memo.assignee] : [])])].sort(
+		(a, b) => a.localeCompare(b),
+	);
 	const [error, setError] = useState("");
 	const canDelete = !!memo && (memo.author === user || isAdmin);
 
@@ -111,7 +223,14 @@ export function MemoModal({
 			setError("문제 내용을 입력하세요.");
 			return;
 		}
-		onSave({ id: memo?.id, problem: problem.trim(), solution: solution.trim(), status });
+		onSave({
+			id: memo?.id,
+			problem: problem.trim(),
+			solution: solution.trim(),
+			status,
+			assignee: assignee || null,
+			location: location.trim(),
+		});
 		onClose();
 	};
 
@@ -203,6 +322,39 @@ export function MemoModal({
 						<span className="char-count">
 							{solution.length} / {MAX_SOLUTION_LENGTH}
 						</span>
+					</div>
+				</div>
+				<div className="field-row">
+					<div className="field">
+						<label htmlFor="memo-location" className="field-label">
+							장소
+						</label>
+						<input
+							id="memo-location"
+							className="input"
+							maxLength={MAX_LOCATION_LENGTH}
+							value={location}
+							onChange={(e) => setLocation(e.target.value)}
+							placeholder="예: 2강의실"
+						/>
+					</div>
+					<div className="field">
+						<label htmlFor="memo-assignee" className="field-label">
+							담당
+						</label>
+						<select
+							id="memo-assignee"
+							className="input select"
+							value={assignee}
+							onChange={(e) => setAssignee(e.target.value)}
+						>
+							<option value="">정하지 않음</option>
+							{assigneeOptions.map((n) => (
+								<option key={n} value={n}>
+									{n === user ? `${n} (나)` : n}
+								</option>
+							))}
+						</select>
 					</div>
 				</div>
 				<div className="field">

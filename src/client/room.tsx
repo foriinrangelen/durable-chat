@@ -6,6 +6,7 @@ import {
 	type ChatMessage,
 	CLOSE_REASON,
 	type ClientMessage,
+	EDIT_WINDOW_MS,
 	type Memo,
 	type Message,
 	ROOM,
@@ -16,6 +17,7 @@ import { Composer, type ComposerHandle, type OutgoingMessage } from "./composer"
 import { formatTime } from "./format";
 import { previewText } from "./image";
 import { MemoBoard, type MemoFilter, MemoModal } from "./memo";
+import { EditModal, type SearchResult, SearchModal } from "./search";
 import { mentionsMe, renderWithMentions } from "./mention";
 import {
 	loadNotifySettings,
@@ -63,6 +65,9 @@ export function ChatRoom({
 	const [memoModal, setMemoModal] = useState<{ memo: Memo | null } | null>(null);
 	const [actionFor, setActionFor] = useState<ChatMessage | null>(null);
 	const [photo, setPhoto] = useState<ChatMessage | null>(null); // 크게 보는 사진
+	const [editing, setEditing] = useState<ChatMessage | null>(null);
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const composerRef = useRef<ComposerHandle>(null);
 	const [memoFilter, setMemoFilterState] = useState<MemoFilter>(
@@ -223,6 +228,16 @@ export function ChatRoom({
 					break;
 				case "update":
 					setMessages((prev) => prev.map((m) => (m.id === msg.message.id ? msg.message : m)));
+					// 검색 결과에 있던 메시지도 맞춰 바꾼다
+					setSearchResult((r) =>
+						r && {
+							...r,
+							results: r.results.map((m) => (m.id === msg.message.id ? msg.message : m)),
+						},
+					);
+					break;
+				case "search":
+					setSearchResult({ query: msg.query, results: msg.results, more: msg.more });
 					break;
 				case "delete":
 					setMessages((prev) => prev.filter((m) => m.id !== msg.id));
@@ -291,6 +306,7 @@ export function ChatRoom({
 
 	const jumpTo = (id: string) => {
 		setSheet(null);
+		setSearchOpen(false);
 		if (document.getElementById(`msg-${id}`)) {
 			highlight(id);
 			return;
@@ -383,12 +399,34 @@ export function ChatRoom({
 	const knownRef = useRef(known);
 	knownRef.current = known;
 
+	const canEdit = (m: ChatMessage) =>
+		m.role === "user" && m.user === user && Date.now() - m.createdAt < EDIT_WINDOW_MS;
+
+	// Ctrl+K (맥은 ⌘K)로 검색
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+				if (listRef.current?.offsetParent === null) return; // 관리자 페이지
+				e.preventDefault();
+				setSearchOpen(true);
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, []);
+
 	const openMemo = (memo: Memo | null) => setMemoModal({ memo });
 	const openCount = memos.filter((m) => m.status === "open").length;
 
 	const pinnedList = <PinnedList pinned={pinned} loaded={loaded} onJump={jumpTo} onUnpin={togglePin} />;
 	const memoBoard = (
-		<MemoBoard memos={memos} filter={memoFilter} onFilter={setMemoFilter} onOpen={openMemo} />
+		<MemoBoard
+			memos={memos}
+			user={user}
+			filter={memoFilter}
+			onFilter={setMemoFilter}
+			onOpen={openMemo}
+		/>
 	);
 	const newMemoButton = (
 		<button type="button" className="btn primary sm pill" onClick={() => openMemo(null)}>
@@ -426,6 +464,15 @@ export function ChatRoom({
 						</span>
 					</div>
 					<div className="toolbar-right">
+					<button
+						type="button"
+						className="icon-btn search-btn"
+						aria-label="대화 검색"
+						title="대화 검색 (Ctrl+K)"
+						onClick={() => setSearchOpen(true)}
+					>
+						<Icon.search size={18} />
+					</button>
 					{isAdmin && (
 						<button
 							type="button"
@@ -555,6 +602,8 @@ export function ChatRoom({
 								me={user}
 								known={known}
 								canDelete={m.user === user || isAdmin}
+								canEdit={canEdit(m)}
+								onEdit={() => setEditing(m)}
 								onPin={() => togglePin(m)}
 								onDelete={() => askDelete(m)}
 								onOpenActions={() => setActionFor(m)}
@@ -628,6 +677,19 @@ export function ChatRoom({
 							<Icon.pin size={16} />
 							{actionFor.pinnedAt ? "고정 해제" : "고정하기"}
 						</button>
+						{canEdit(actionFor) && (
+							<button
+								type="button"
+								className="btn secondary block"
+								onClick={() => {
+									setEditing(actionFor);
+									setActionFor(null);
+								}}
+							>
+								<Icon.edit size={16} />
+								고치기
+							</button>
+						)}
 						{(actionFor.user === user || isAdmin) && (
 							<button
 								type="button"
@@ -658,6 +720,23 @@ export function ChatRoom({
 				</Modal>
 			)}
 
+			{editing && (
+				<EditModal
+					message={editing}
+					onSave={(content) => send({ type: "edit", id: editing.id, content })}
+					onClose={() => setEditing(null)}
+				/>
+			)}
+
+			{searchOpen && (
+				<SearchModal
+					result={searchResult}
+					onSearch={(query) => send({ type: "search", query })}
+					onPick={(m) => jumpTo(m.id)}
+					onClose={() => setSearchOpen(false)}
+				/>
+			)}
+
 			{passwordOpen && <PasswordModal onClose={() => setPasswordOpen(false)} />}
 			{notifyOpen && (
 				<NotifyModal settings={notify} onChange={setNotify} onClose={() => setNotifyOpen(false)} />
@@ -668,6 +747,7 @@ export function ChatRoom({
 					memo={memoModal.memo}
 					user={user}
 					isAdmin={isAdmin}
+					users={allUsers}
 					onSave={(data) => send({ type: "memo-save", ...data })}
 					onDelete={(id) => send({ type: "memo-delete", id })}
 					onClose={() => setMemoModal(null)}
@@ -689,6 +769,8 @@ function MessageItem({
 	onOpenActions,
 	onOpenPhoto,
 	onImageLoad,
+	canEdit,
+	onEdit,
 }: {
 	m: ChatMessage;
 	prev?: ChatMessage;
@@ -696,6 +778,8 @@ function MessageItem({
 	me: string;
 	known: Set<string>;
 	canDelete: boolean;
+	canEdit: boolean;
+	onEdit: () => void;
 	onPin: () => void;
 	onDelete: () => void;
 	onOpenActions: () => void;
@@ -753,9 +837,17 @@ function MessageItem({
 						</div>
 					)}
 				</div>
-				<time className="time" title={new Date(m.createdAt).toLocaleString("ko-KR")}>
-					{formatTime(m.createdAt)}
-				</time>
+				<span className="time">
+					{m.editedAt && (
+						<span
+							className="edited"
+							title={`${new Date(m.editedAt).toLocaleString("ko-KR")}에 수정`}
+						>
+							수정됨
+						</span>
+					)}
+					<time title={new Date(m.createdAt).toLocaleString("ko-KR")}>{formatTime(m.createdAt)}</time>
+				</span>
 				{/* 마우스를 올리면 말풍선 위 모서리에 나타나는 버튼 */}
 				<div className="tools" role="group" aria-label="메시지 동작">
 					<button
@@ -767,6 +859,11 @@ function MessageItem({
 						<Icon.pin size={14} />
 						{isPinned ? "고정 해제" : "고정"}
 					</button>
+					{canEdit && (
+						<button type="button" className="tool" aria-label="고치기" title="고치기" onClick={onEdit}>
+							<Icon.edit size={14} />
+						</button>
+					)}
 					{canDelete && (
 						<button type="button" className="tool danger" aria-label="삭제" title="삭제" onClick={onDelete}>
 							<Icon.trash size={14} />
