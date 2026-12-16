@@ -213,3 +213,31 @@ describe("방 관리자와 전체 관리자", () => {
 		expect(rooms.every((r) => typeof r.messages === "number")).toBe(true);
 	});
 });
+
+describe("대시보드", () => {
+	it("관리자만 보고, 오늘 보낸 메시지가 마지막 날에 잡힌다", async () => {
+		const staff = await signup("dash_staff");
+		const admin = await account("admin");
+		expect((await call("/api/admin/dashboard?tz=-540", { cookie: staff })).status).toBe(403);
+
+		const before = await (await call("/api/admin/dashboard?tz=-540", { cookie: admin })).json<{
+			daily: { day: number; count: number }[];
+		}>();
+		expect(before.daily).toHaveLength(14);
+
+		const conn = await connect(staff, "main");
+		conn.send({ type: "add", id: "dash-msg", content: "오늘 메시지" });
+		await conn.next("add", (m) => m.message.id === "dash-msg");
+
+		const res = await call("/api/admin/dashboard?tz=-540", { cookie: admin });
+		const after = await res.json<{
+			users: { username: string; online: boolean }[];
+			rooms: { id: string }[];
+			daily: { day: number; count: number }[];
+		}>();
+		expect(after.daily.at(-1)!.count).toBe(before.daily.at(-1)!.count + 1);
+		expect(after.users.find((u) => u.username === "dash_staff")?.online).toBe(true);
+		expect(after.rooms.some((r) => r.id === "main")).toBe(true);
+		conn.close();
+	});
+});

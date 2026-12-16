@@ -41,6 +41,14 @@ export type RoomStats = { messages: number; images: number; pinned: number; onli
 /** 전체 관리자 페이지의 방 목록 */
 export type AdminRoom = Room & RoomStats;
 
+/** 대시보드의 날짜별 메시지 수. day는 그날 0시(보는 사람 시간대) */
+export type DailyCount = { day: number; count: number };
+
+export const DASHBOARD_DAYS = 14;
+
+/** 전체 관리자 대시보드 */
+export type AdminDashboard = { users: AdminUser[]; rooms: AdminRoom[]; daily: DailyCount[] };
+
 /** 클라이언트 → 채팅방 */
 export type ClientMessage =
 	| {

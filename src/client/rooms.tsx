@@ -71,11 +71,14 @@ export function RoomListPage({
 	onEnter,
 	onManage,
 	onLogout,
+	reloadKey,
 }: {
 	me: Me;
 	onEnter: (room: Room) => void;
 	onManage: (room: Room) => void;
 	onLogout: () => void;
+	/** 방 관리 창에서 바꾸거나 지우면 늘어난다 */
+	reloadKey: number;
 }) {
 	const toast = useToast();
 	const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
@@ -100,7 +103,7 @@ export function RoomListPage({
 			clearInterval(timer);
 			window.removeEventListener("focus", load);
 		};
-	}, [load]);
+	}, [load, reloadKey]);
 
 	return (
 		<div className="rooms-page card">
@@ -161,7 +164,6 @@ export function RoomListPage({
 
 			{creating && (
 				<RoomModal
-					room={null}
 					onClose={() => setCreating(false)}
 					onSaved={(room) => {
 						setCreating(false);
@@ -174,14 +176,16 @@ export function RoomListPage({
 	);
 }
 
-/** 방 관리 화면 (방을 만든 사람과 전체 관리자): 이름·로고, 숫자, 접속자, 방 삭제 */
-export function RoomManagePage({
+/** 방 관리 창 (방을 만든 사람과 전체 관리자): 이름·로고, 숫자, 접속자, 방 삭제 */
+export function RoomManageModal({
 	roomId,
+	onClose,
 	onRoomChange,
 	onDeleted,
 	onGone,
 }: {
 	roomId: string;
+	onClose: () => void;
 	onRoomChange: (room: Room) => void;
 	onDeleted: (room: Room) => void;
 	/** 방이 없거나(missing) 관리 권한이 없을 때 */
@@ -191,12 +195,11 @@ export function RoomManagePage({
 	const confirm = useConfirm();
 	const [data, setData] = useState<{ room: Room; stats: RoomStats } | null>(null);
 	const [error, setError] = useState("");
-	const [editing, setEditing] = useState(false);
 	const [deleting, setDeleting] = useState(false);
 	const deletingRef = useRef(false);
 	// 부모가 렌더할 때마다 새 함수를 넘겨도 다시 불러오지 않게
-	const callbacks = useRef({ onRoomChange, onGone });
-	callbacks.current = { onRoomChange, onGone };
+	const callbacks = useRef({ onGone });
+	callbacks.current = { onGone };
 
 	const load = useCallback(async () => {
 		if (deletingRef.current) return;
@@ -206,8 +209,8 @@ export function RoomManagePage({
 			return callbacks.current.onGone(r.error ?? "방을 관리할 수 없습니다.", r.status === 404);
 		}
 		if (r.ok && r.room && r.stats) {
-			setData({ room: r.room, stats: r.stats });
-			callbacks.current.onRoomChange(r.room);
+			// 고치는 중인 이름·로고는 그대로 두고 숫자만 새로
+			setData((prev) => ({ room: prev?.room ?? r.room!, stats: r.stats! }));
 			setError("");
 		} else setError(r.error ?? "방 정보를 불러오지 못했습니다.");
 	}, [roomId]);
@@ -239,41 +242,81 @@ export function RoomManagePage({
 		onDeleted(room);
 	};
 
-	if (!data) {
-		return (
-			<section className="manage-page card">
-				{error ? (
+	return (
+		<Modal title="방 관리" size="lg" onClose={onClose}>
+			{!data ? (
+				error ? (
 					<p className="notice error">{error}</p>
 				) : (
 					<div className="center pad">
 						<span className="spinner dark" aria-label="불러오는 중" />
 					</div>
-				)}
-			</section>
-		);
-	}
+				)
+			) : (
+				<ManageBody
+					key={data.room.id}
+					room={data.room}
+					stats={data.stats}
+					deleting={deleting}
+					onRemove={remove}
+					onSaved={(updated) => {
+						setData((prev) => prev && { ...prev, room: updated });
+						onRoomChange(updated);
+						toast({ text: "방 정보를 바꿨어요.", icon: <Icon.check size={16} /> });
+					}}
+				/>
+			)}
+		</Modal>
+	);
+}
 
-	const { room, stats } = data;
+function ManageBody({
+	room,
+	stats,
+	deleting,
+	onRemove,
+	onSaved,
+}: {
+	room: Room;
+	stats: RoomStats;
+	deleting: boolean;
+	onRemove: () => void;
+	onSaved: (room: Room) => void;
+}) {
+	const form = useRoomForm(room);
 	return (
-		<section className="manage-page card" aria-label="방 관리">
-			<div className="manage-section">
-				<h2 className="panel-title">방 정보</h2>
-				<div className="manage-room">
-					<RoomLogo room={room} />
-					<div className="room-info">
-						<span className="room-name">{room.title}</span>
-						<span className="room-meta">
-							{room.owner ? `${room.owner}님이 만듦` : "기본 방 (전체 관리자만 관리)"}
-							<span aria-hidden="true">·</span>
-							{formatDateTime(room.createdAt)}
-						</span>
-					</div>
-					<button type="button" className="btn secondary sm" onClick={() => setEditing(true)}>
-						<Icon.edit size={15} />
-						이름·로고 바꾸기
-					</button>
+		<div className="manage-body">
+			<section className="manage-section">
+				<div className="manage-section-head">
+					<h3 className="panel-title">이름·로고</h3>
+					<span className="room-meta">
+						{room.owner ? `${room.owner}님이 만듦` : "기본 방 (전체 관리자만 관리)"}
+						<span aria-hidden="true">·</span>
+						{formatDateTime(room.createdAt)}
+					</span>
 				</div>
-			</div>
+				<form
+					className="form"
+					noValidate
+					onSubmit={async (e) => {
+						e.preventDefault();
+						const saved = await form.save();
+						if (saved) onSaved(saved);
+					}}
+				>
+					{form.fields}
+					<div className="manage-save">
+						<button
+							type="submit"
+							className="btn primary sm"
+							disabled={!form.dirty || form.saving || form.uploading}
+						>
+							{form.saving && <span className="spinner small" />}
+							바꾼 내용 저장
+						</button>
+					</div>
+				</form>
+			</section>
 
 			<div className="stats four">
 				<div className="stat">
@@ -294,8 +337,8 @@ export function RoomManagePage({
 				</div>
 			</div>
 
-			<div className="manage-section">
-				<h2 className="panel-title">지금 접속한 사람</h2>
+			<section className="manage-section">
+				<h3 className="panel-title">지금 접속한 사람</h3>
 				{stats.online.length === 0 ? (
 					<p className="field-help">지금 이 방에 들어와 있는 사람이 없어요.</p>
 				) : (
@@ -308,52 +351,27 @@ export function RoomManagePage({
 						))}
 					</ul>
 				)}
-			</div>
-
-			<div className="manage-section">
-				<h2 className="panel-title">방 관리자 권한</h2>
 				<p className="field-help">
 					방 관리자는 이 방에서 다른 사람이 보낸 메시지도 지울 수 있어요. 메시지에 마우스를 올리거나 길게 눌러
 					삭제하세요.
 				</p>
-			</div>
+			</section>
 
-			<div className="manage-section danger-zone">
+			<section className="manage-section danger-zone">
 				<div>
-					<h2 className="panel-title">방 삭제</h2>
+					<h3 className="panel-title">방 삭제</h3>
 					<p className="field-help">모든 메시지와 사진이 지워지고 되돌릴 수 없습니다.</p>
 				</div>
-				<button type="button" className="btn danger-outline" disabled={deleting} onClick={remove}>
+				<button type="button" className="btn danger-outline" disabled={deleting} onClick={onRemove}>
 					{deleting ? <span className="spinner small" /> : <Icon.trash size={15} />}방 삭제
 				</button>
-			</div>
-
-			{editing && (
-				<RoomModal
-					room={room}
-					onClose={() => setEditing(false)}
-					onSaved={(updated) => {
-						setEditing(false);
-						setData({ room: updated, stats });
-						onRoomChange(updated);
-						toast({ text: "방 정보를 바꿨어요.", icon: <Icon.check size={16} /> });
-					}}
-				/>
-			)}
-		</section>
+			</section>
+		</div>
 	);
 }
 
-/** 방 만들기 / 고치기: 이름(맨 위 바 제목)과 로고 */
-export function RoomModal({
-	room,
-	onClose,
-	onSaved,
-}: {
-	room: Room | null;
-	onClose: () => void;
-	onSaved: (room: Room) => void;
-}) {
+/** 방 이름·로고 입력칸과 저장. 방 만들기 창과 방 관리 창이 같이 쓴다 */
+function useRoomForm(room: Room | null) {
 	const [title, setTitle] = useState(room?.title ?? "");
 	const [logo, setLogo] = useState<string | null>(room?.logo ?? null);
 	const [preview, setPreview] = useState<string | null>(null); // 올리는 중인 로고
@@ -381,13 +399,13 @@ export function RoomModal({
 		}
 	};
 
-	const save = async (e?: React.FormEvent) => {
-		e?.preventDefault();
+	const save = async (): Promise<Room | null> => {
 		if (!title.trim()) {
 			setTitleError("방 이름을 입력하세요.");
-			return;
+			return null;
 		}
 		setSaving(true);
+		setFormError("");
 		const r = await api<{ room: Room }>(room ? `/api/rooms/${room.id}` : "/api/rooms", {
 			title: title.trim(),
 			logo,
@@ -395,126 +413,149 @@ export function RoomModal({
 		setSaving(false);
 		if (!r.ok || !r.room) {
 			setFormError(r.offline ? "서버에 연결할 수 없습니다." : (r.error ?? "저장하지 못했습니다."));
-			return;
+			return null;
 		}
-		onSaved(r.room);
+		return r.room;
 	};
 
 	const shownLogo = preview ?? (logo ? `/${logo}` : null);
+	const dirty = !room || title.trim() !== room.title || logo !== room.logo;
 
+	const fields = (
+		<>
+			<Field id="room-title" label="방 이름" icon={<Icon.message size={17} />} error={titleError}>
+				<input
+					id="room-title"
+					className="input"
+					value={title}
+					onChange={(e) => {
+						setTitle(e.target.value);
+						if (titleError) setTitleError("");
+					}}
+					placeholder="예: 건설부문 평택AX강의"
+					maxLength={MAX_ROOM_TITLE}
+					autoFocus={!room}
+					aria-invalid={!!titleError}
+				/>
+			</Field>
+			<div className="field">
+				<span className="field-label">로고 (선택)</span>
+				{/* 상자를 누르거나 사진을 끌어다 놓으면 올라간다 */}
+				<div className="logo-drop-wrap">
+					<button
+						type="button"
+						className={[
+							"logo-drop",
+							shownLogo ? "has-logo" : "",
+							uploading ? "uploading" : "",
+							dragging ? "dragging" : "",
+						]
+							.filter(Boolean)
+							.join(" ")}
+						onClick={() => fileRef.current?.click()}
+						onDragOver={(e) => {
+							e.preventDefault();
+							setDragging(true);
+						}}
+						onDragLeave={() => setDragging(false)}
+						onDrop={(e) => {
+							e.preventDefault();
+							setDragging(false);
+							const file = e.dataTransfer.files?.[0];
+							if (file) pick(file);
+						}}
+						disabled={uploading}
+						aria-label={shownLogo ? "로고 바꾸기" : "로고 올리기"}
+					>
+						{shownLogo ? (
+							<>
+								<img src={shownLogo} alt="" />
+								<span className="logo-drop-hint">
+									<Icon.image size={15} />
+									눌러서 바꾸기
+								</span>
+							</>
+						) : (
+							<span className="logo-drop-empty">
+								<Icon.image size={26} />
+								<b>눌러서 로고 올리기</b>
+								<span>또는 사진을 여기로 끌어다 놓으세요</span>
+							</span>
+						)}
+						{uploading && <span className="spinner violet" />}
+					</button>
+					{logo && !uploading && (
+						<button
+							type="button"
+							className="logo-remove"
+							aria-label="로고 빼기"
+							title="로고 빼기"
+							onClick={() => {
+								setLogo(null);
+								setPreview(null);
+							}}
+						>
+							<Icon.x size={15} />
+						</button>
+					)}
+				</div>
+				<input
+					ref={fileRef}
+					type="file"
+					accept="image/*"
+					hidden
+					onChange={(e) => {
+						const file = e.target.files?.[0];
+						if (file) pick(file);
+						e.target.value = "";
+					}}
+				/>
+				<p className="field-help">방에 들어가면 맨 위 바에 로고와 방 이름이 보여요. 가로로 긴 로고가 잘 어울려요.</p>
+			</div>
+			{/* 맨 위 바 미리보기 */}
+			<div className="topbar-preview" aria-hidden="true">
+				{shownLogo && <img src={shownLogo} alt="" className="brand-logo" />}
+				{shownLogo && <span className="brand-divider" />}
+				<span className="brand-text">{title.trim() || "방 이름"}</span>
+			</div>
+			{formError && <p className="notice error">{formError}</p>}
+		</>
+	);
+
+	return { fields, save, saving, uploading, dirty };
+}
+
+/** 방 만들기 창 */
+export function RoomModal({ onClose, onSaved }: { onClose: () => void; onSaved: (room: Room) => void }) {
+	const form = useRoomForm(null);
+	const submit = async (e?: React.FormEvent) => {
+		e?.preventDefault();
+		const room = await form.save();
+		if (room) onSaved(room);
+	};
 	return (
 		<Modal
-			title={room ? "방 이름·로고 바꾸기" : "방 만들기"}
+			title="방 만들기"
 			onClose={onClose}
 			footer={
 				<>
 					<button type="button" className="btn secondary" onClick={onClose}>
 						취소
 					</button>
-					<button type="button" className="btn primary" disabled={saving || uploading} onClick={() => save()}>
-						{saving && <span className="spinner small" />}
-						{room ? "저장" : "만들기"}
+					<button
+						type="button"
+						className="btn primary"
+						disabled={form.saving || form.uploading}
+						onClick={() => submit()}
+					>
+						{form.saving && <span className="spinner small" />}
+						만들기
 					</button>
 				</>
 			}
 		>
-			<form className="form" onSubmit={save} noValidate>
-				<Field id="room-title" label="방 이름" icon={<Icon.message size={17} />} error={titleError}>
-					<input
-						id="room-title"
-						className="input"
-						value={title}
-						onChange={(e) => {
-							setTitle(e.target.value);
-							if (titleError) setTitleError("");
-						}}
-						placeholder="예: 건설부문 평택AX강의"
-						maxLength={MAX_ROOM_TITLE}
-						autoFocus
-						aria-invalid={!!titleError}
-					/>
-				</Field>
-				<div className="field">
-					<span className="field-label">로고 (선택)</span>
-					{/* 상자를 누르거나 사진을 끌어다 놓으면 올라간다 */}
-					<div className="logo-drop-wrap">
-						<button
-							type="button"
-							className={[
-								"logo-drop",
-								shownLogo ? "has-logo" : "",
-								uploading ? "uploading" : "",
-								dragging ? "dragging" : "",
-							]
-								.filter(Boolean)
-								.join(" ")}
-							onClick={() => fileRef.current?.click()}
-							onDragOver={(e) => {
-								e.preventDefault();
-								setDragging(true);
-							}}
-							onDragLeave={() => setDragging(false)}
-							onDrop={(e) => {
-								e.preventDefault();
-								setDragging(false);
-								const file = e.dataTransfer.files?.[0];
-								if (file) pick(file);
-							}}
-							disabled={uploading}
-							aria-label={shownLogo ? "로고 바꾸기" : "로고 올리기"}
-						>
-							{shownLogo ? (
-								<>
-									<img src={shownLogo} alt="" />
-									<span className="logo-drop-hint">
-										<Icon.image size={15} />
-										눌러서 바꾸기
-									</span>
-								</>
-							) : (
-								<span className="logo-drop-empty">
-									<Icon.image size={26} />
-									<b>눌러서 로고 올리기</b>
-									<span>또는 사진을 여기로 끌어다 놓으세요</span>
-								</span>
-							)}
-							{uploading && <span className="spinner violet" />}
-						</button>
-						{logo && !uploading && (
-							<button
-								type="button"
-								className="logo-remove"
-								aria-label="로고 빼기"
-								title="로고 빼기"
-								onClick={() => {
-									setLogo(null);
-									setPreview(null);
-								}}
-							>
-								<Icon.x size={15} />
-							</button>
-						)}
-					</div>
-					<input
-						ref={fileRef}
-						type="file"
-						accept="image/*"
-						hidden
-						onChange={(e) => {
-							const file = e.target.files?.[0];
-							if (file) pick(file);
-							e.target.value = "";
-						}}
-					/>
-					<p className="field-help">방에 들어가면 맨 위 바에 로고와 방 이름이 보여요. 가로로 긴 로고가 잘 어울려요.</p>
-				</div>
-				{/* 맨 위 바 미리보기 */}
-				<div className="topbar-preview" aria-hidden="true">
-					{shownLogo && <img src={shownLogo} alt="" className="brand-logo" />}
-					{shownLogo && <span className="brand-divider" />}
-					<span className="brand-text">{title.trim() || "방 이름"}</span>
-				</div>
-				{formError && <p className="notice error">{formError}</p>}
+			<form className="form" onSubmit={submit} noValidate>
+				{form.fields}
 			</form>
 		</Modal>
 	);

@@ -1,8 +1,10 @@
 import { getServerByName, routePartykitRequest } from "partyserver";
 
 import {
+	type AdminDashboard,
 	type AdminRoom,
 	type AdminUser,
+	DASHBOARD_DAYS,
 	CLOSE,
 	IMAGE_KEY_RE,
 	IMAGE_TYPES,
@@ -153,6 +155,41 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 		return json({ users: list });
 	}
 
+	// 대시보드: 계정, 방, 최근 며칠 날짜별 메시지 수 (tz = 브라우저의 getTimezoneOffset)
+	if (action.startsWith("dashboard") && request.method === "GET") {
+		const tz = Number(new URL(request.url).searchParams.get("tz"));
+		const offsetMs = Number.isFinite(tz) && Math.abs(tz) <= 840 ? -tz * 60_000 : 0;
+		const today = Math.floor((Date.now() + offsetMs) / DAY_MS);
+		const firstDay = today - DASHBOARD_DAYS + 1;
+		const since = firstDay * DAY_MS - offsetMs;
+
+		const [users, rooms] = await Promise.all([auth.listUsers(), auth.listRooms()]);
+		const perRoom = await Promise.all(
+			rooms.map(async (r) => {
+				const chat = await chatRoom(env, r.id);
+				const [stats, daily] = await Promise.all([chat.stats(), chat.dailyCounts(since, offsetMs)]);
+				return { stats, daily };
+			}),
+		);
+		const onlineSet = new Set(perRoom.flatMap((p) => p.stats.online).map((n) => n.toLowerCase()));
+		const dashboard: AdminDashboard = {
+			users: users.map((u) => ({
+				...u,
+				admin: isAdmin(env, u.username),
+				online: onlineSet.has(u.username.toLowerCase()),
+			})),
+			rooms: rooms.map((r, i) => ({ ...r, ...perRoom[i].stats })),
+			daily: Array.from({ length: DASHBOARD_DAYS }, (_, i) => {
+				const day = firstDay + i;
+				return {
+					day: day * DAY_MS - offsetMs,
+					count: perRoom.reduce((n, p) => n + (p.daily[day] ?? 0), 0),
+				};
+			}),
+		};
+		return json(dashboard);
+	}
+
 	// 모든 방과 방마다 메시지·접속 수
 	if (action === "rooms" && request.method === "GET") {
 		const rooms = await auth.listRooms();
@@ -244,6 +281,8 @@ async function serveImage(request: Request, env: Env, key: string) {
 }
 
 // ---------- 방 ----------
+
+const DAY_MS = 86_400_000;
 
 const canEditRoom = (env: Env, room: Room, user: string) =>
 	isAdmin(env, user) || (!!room.owner && room.owner.toLowerCase() === user.toLowerCase());

@@ -43,6 +43,7 @@ export function ChatRoom({
 	const toast = useToast();
 	const confirm = useConfirm();
 	const wide = useMediaQuery("(min-width: 992px)"); // 넓으면 고정 목록을 왼쪽에, 좁으면 시트로
+	const extraCol = useMediaQuery("(min-width: 1200px)"); // 아주 넓으면 오른쪽에 새 기능 자리
 
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [pinned, setPinned] = useState<ChatMessage[]>([]);
@@ -391,7 +392,7 @@ export function ChatRoom({
 
 	const pinnedList = <PinnedList pinned={pinned} loaded={loaded} onJump={jumpTo} onUnpin={togglePin} />;
 	return (
-		<div className={wide ? "room-grid wide" : "room-grid"}>
+		<div className={wide ? (extraCol ? "room-grid wide three" : "room-grid wide") : "room-grid"}>
 			{wide && (
 				<section className="panel card" aria-labelledby="pinned-title">
 					<div className="panel-head">
@@ -506,6 +507,24 @@ export function ChatRoom({
 					/>
 				</section>
 			</div>
+
+			{/* 예전 메모 자리. 새 기능이 정해지면 여기에 넣는다 */}
+			{wide && extraCol && (
+				<section className="panel card" aria-labelledby="extra-title">
+					<div className="panel-head">
+						<h2 className="panel-title" id="extra-title">
+							<span className="title-icon extra">
+								<Icon.plus size={15} />
+							</span>
+							추가 기능
+							<span className="soon-tag">준비 중</span>
+						</h2>
+					</div>
+					<div className="panel-body">
+						<div className="slot-placeholder">새 기능이 들어갈 자리예요.</div>
+					</div>
+				</section>
+			)}
 
 			{!wide && sheet === "pinned" && (
 				<Modal title="고정된 메시지" variant="left" onClose={() => setSheet(null)}>

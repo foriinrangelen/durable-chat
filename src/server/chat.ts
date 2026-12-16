@@ -251,6 +251,19 @@ export class Chat extends Server<Env> {
 		};
 	}
 
+	/** since 이후 날짜별 메시지 수. offsetMs만큼 밀어서 보는 사람 시간대의 하루로 나눈다 */
+	dailyCounts(since: number, offsetMs: number): Record<number, number> {
+		const rows = this.ctx.storage.sql
+			.exec<{ day: number; n: number }>(
+				`SELECT CAST((created_at + ?) / 86400000 AS INTEGER) AS day, COUNT(*) AS n
+				 FROM messages WHERE created_at >= ? GROUP BY day`,
+				offsetMs,
+				since,
+			)
+			.toArray();
+		return Object.fromEntries(rows.map((r) => [r.day, r.n]));
+	}
+
 	/** 지금 접속해 있는 사람 */
 	onlineUsers() {
 		return [

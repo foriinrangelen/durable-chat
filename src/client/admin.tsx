@@ -1,46 +1,385 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AdminRoom, AdminUser, Room } from "../shared";
+import type { AdminDashboard, AdminRoom, AdminUser, DailyCount, Room } from "../shared";
 import { api } from "./api";
-import { formatDateTime } from "./format";
+import { formatDateTime, formatTime } from "./format";
 import { RoomLogo } from "./rooms";
-import { Empty, Icon, Modal, Segmented, useConfirm, useToast } from "./ui";
+import { Empty, Icon, Modal, useConfirm, useToast } from "./ui";
 
 type AdminPageProps = {
 	me: string;
 	onEnterRoom: (room: Room) => void;
 	onManageRoom: (room: Room) => void;
 	onRoomDeleted: (id: string) => void;
+	/** 방 관리 창에서 바꾸거나 지우면 늘어난다 */
+	reloadKey: number;
 };
 
-/** 전체 관리자 페이지 (ADMIN_USERS에 적힌 사람만): 계정 관리와 모든 방 관리 */
+type View = "dashboard" | "users" | "rooms";
+
+const VIEWS: { id: View; label: string; help: string; icon: React.ReactNode }[] = [
+	{ id: "dashboard", label: "대시보드", help: "계정·방·메시지를 한눈에 봅니다.", icon: <Icon.grid size={17} /> },
+	{
+		id: "users",
+		label: "계정",
+		help: "잠금 해제, 비밀번호 초기화, 계정 삭제를 합니다.",
+		icon: <Icon.users size={17} />,
+	},
+	{ id: "rooms", label: "방", help: "모든 방을 보고 관리하거나 지웁니다.", icon: <Icon.message size={17} /> },
+];
+
+/** 전체 관리자 페이지 (ADMIN_USERS에 적힌 사람만): 왼쪽 메뉴 + 대시보드 / 계정 / 방 */
 export function AdminPage(props: AdminPageProps) {
-	const [tab, setTab] = useState<"users" | "rooms">("users");
+	const [view, setView] = useState<View>("dashboard");
 	const [reload, setReload] = useState(0);
+	const current = VIEWS.find((v) => v.id === view)!;
+	const reloadAll = reload + props.reloadKey;
+
 	return (
-		<section className="admin-page card" aria-label="전체 관리자 페이지">
-			<div className="admin-head">
-				<Segmented
-					label="관리할 것"
-					value={tab}
-					onChange={setTab}
-					options={[
-						{ value: "users", label: "계정" },
-						{ value: "rooms", label: "방" },
-					]}
-				/>
-				<button
-					type="button"
-					className="icon-btn"
-					aria-label="새로고침"
-					title="새로고침"
-					onClick={() => setReload((n) => n + 1)}
-				>
-					<Icon.refresh size={17} />
-				</button>
+		<div className="admin-layout">
+			<nav className="admin-nav card" aria-label="관리 메뉴">
+				{VIEWS.map((v) => (
+					<button
+						key={v.id}
+						type="button"
+						className={v.id === view ? "admin-nav-item on" : "admin-nav-item"}
+						aria-current={v.id === view ? "page" : undefined}
+						onClick={() => setView(v.id)}
+					>
+						{v.icon}
+						{v.label}
+					</button>
+				))}
+			</nav>
+
+			<section className="admin-page card" aria-labelledby="admin-view-title">
+				<div className="admin-head">
+					<div className="admin-head-text">
+						<h2 className="admin-view-title" id="admin-view-title">
+							{current.label}
+						</h2>
+						<p className="field-help">{current.help}</p>
+					</div>
+					<button
+						type="button"
+						className="icon-btn"
+						aria-label="새로고침"
+						title="새로고침"
+						onClick={() => setReload((n) => n + 1)}
+					>
+						<Icon.refresh size={17} />
+					</button>
+				</div>
+				{view === "dashboard" && <Dashboard {...props} reload={reloadAll} onGo={setView} />}
+				{view === "users" && <UsersTab me={props.me} reload={reloadAll} />}
+				{view === "rooms" && <RoomsTab {...props} reload={reloadAll} />}
+			</section>
+		</div>
+	);
+}
+
+// ---------- 대시보드 ----------
+
+const DAY_MS = 86_400_000;
+const shortDate = (ts: number) => {
+	const d = new Date(ts);
+	return `${d.getMonth() + 1}/${d.getDate()}`;
+};
+
+function Dashboard({
+	onManageRoom,
+	onGo,
+	reload,
+}: AdminPageProps & { reload: number; onGo: (v: View) => void }) {
+	const [data, setData] = useState<AdminDashboard | null>(null);
+	const [error, setError] = useState("");
+
+	const load = useCallback(async () => {
+		const r = await api<AdminDashboard>(`/api/admin/dashboard?tz=${new Date().getTimezoneOffset()}`);
+		if (r.ok && r.users && r.rooms && r.daily) {
+			setData({ users: r.users, rooms: r.rooms, daily: r.daily });
+			setError("");
+		} else setError(r.error ?? "대시보드를 불러오지 못했습니다.");
+	}, []);
+
+	// 30초마다 새로
+	useEffect(() => {
+		load();
+		const timer = setInterval(load, 30_000);
+		return () => clearInterval(timer);
+	}, [load, reload]);
+
+	const kpi = useMemo(() => {
+		if (!data) return null;
+		const weekAgo = Date.now() - 7 * DAY_MS;
+		const today = data.daily[data.daily.length - 1]?.count ?? 0;
+		const yesterday = data.daily[data.daily.length - 2]?.count ?? 0;
+		return {
+			users: data.users.length,
+			newUsers: data.users.filter((u) => u.createdAt >= weekAgo).length,
+			online: data.users.filter((u) => u.online).length,
+			busyRooms: data.rooms.filter((r) => r.online.length > 0).length,
+			rooms: data.rooms.length,
+			newRooms: data.rooms.filter((r) => r.createdAt >= weekAgo).length,
+			today,
+			yesterday,
+			locked: data.users.filter((u) => u.lockedUntil).length,
+		};
+	}, [data]);
+
+	if (!data || !kpi) {
+		return (
+			<div className="admin-body">
+				{error ? (
+					<p className="notice error" role="alert">
+						<Icon.alert size={16} />
+						{error}
+					</p>
+				) : (
+					<div className="center pad">
+						<span className="spinner dark" aria-label="불러오는 중" />
+					</div>
+				)}
 			</div>
-			{tab === "users" ? <UsersTab me={props.me} reload={reload} /> : <RoomsTab {...props} reload={reload} />}
-		</section>
+		);
+	}
+
+	const recentLogins = [...data.users]
+		.filter((u) => u.lastLoginAt)
+		.sort((a, b) => b.lastLoginAt! - a.lastLoginAt!)
+		.slice(0, 5);
+	const recentSignups = [...data.users].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5);
+	const roomsByMessages = [...data.rooms].sort((a, b) => b.messages - a.messages).slice(0, 6);
+	const liveRooms = data.rooms.filter((r) => r.online.length > 0);
+	const diff = kpi.today - kpi.yesterday;
+
+	return (
+		<div className="admin-body dashboard">
+			<div className="kpis">
+				<Kpi label="전체 계정" value={kpi.users} sub={`이번 주 새 가입 ${kpi.newUsers}명`} />
+				<Kpi
+					label="지금 접속"
+					value={kpi.online}
+					tone="green"
+					sub={kpi.online ? `방 ${kpi.busyRooms}곳에서` : "접속한 사람 없음"}
+				/>
+				<Kpi label="방" value={kpi.rooms} sub={`이번 주 새 방 ${kpi.newRooms}개`} />
+				<Kpi
+					label="오늘 메시지"
+					value={kpi.today}
+					sub={diff === 0 ? "어제와 같음" : `어제보다 ${Math.abs(diff)}개 ${diff > 0 ? "많음" : "적음"}`}
+				/>
+				<Kpi
+					label="잠긴 계정"
+					value={kpi.locked}
+					tone={kpi.locked ? "red" : undefined}
+					sub={kpi.locked ? "계정 화면에서 풀 수 있어요" : "없음"}
+					onClick={kpi.locked ? () => onGo("users") : undefined}
+				/>
+			</div>
+
+			<div className="dash-grid">
+				<div className="dash-card wide">
+					<div className="dash-card-head">
+						<h3 className="panel-title">최근 14일 메시지</h3>
+						<span className="room-meta">
+							합계 {data.daily.reduce((n, d) => n + d.count, 0)}개
+						</span>
+					</div>
+					<DailyChart daily={data.daily} />
+				</div>
+
+				<div className="dash-card">
+					<div className="dash-card-head">
+						<h3 className="panel-title">방별 메시지</h3>
+						<button type="button" className="link-btn" onClick={() => onGo("rooms")}>
+							모든 방
+						</button>
+					</div>
+					<RoomBars rooms={roomsByMessages} onManage={onManageRoom} />
+				</div>
+
+				<div className="dash-card">
+					<div className="dash-card-head">
+						<h3 className="panel-title">지금 접속 중</h3>
+						<span className="room-meta">{kpi.online}명</span>
+					</div>
+					{liveRooms.length === 0 ? (
+						<p className="dash-empty">지금 접속한 사람이 없어요.</p>
+					) : (
+						<ul className="live-rooms">
+							{liveRooms.map((r) => (
+								<li key={r.id}>
+									<span className="live-room-name">{r.title}</span>
+									<span className="people">
+										{r.online.map((n) => (
+											<span key={n} className="person sm">
+												<span className="online-dot on" />
+												{n}
+											</span>
+										))}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+
+				<div className="dash-card">
+					<div className="dash-card-head">
+						<h3 className="panel-title">최근 로그인</h3>
+						<button type="button" className="link-btn" onClick={() => onGo("users")}>
+							모든 계정
+						</button>
+					</div>
+					<PeopleList
+						users={recentLogins}
+						when={(u) => formatTime(u.lastLoginAt!)}
+						empty="아직 로그인 기록이 없어요."
+					/>
+				</div>
+
+				<div className="dash-card">
+					<div className="dash-card-head">
+						<h3 className="panel-title">새로 가입</h3>
+						<button type="button" className="link-btn" onClick={() => onGo("users")}>
+							모든 계정
+						</button>
+					</div>
+					<PeopleList users={recentSignups} when={(u) => formatTime(u.createdAt)} empty="가입한 계정이 없어요." />
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function Kpi({
+	label,
+	value,
+	sub,
+	tone,
+	onClick,
+}: {
+	label: string;
+	value: number;
+	sub: string;
+	tone?: "green" | "red";
+	onClick?: () => void;
+}) {
+	const body = (
+		<>
+			<span className="stat-label">{label}</span>
+			<span className={tone ? `stat-value ${tone}` : "stat-value"}>{value.toLocaleString("ko-KR")}</span>
+			<span className="kpi-sub">{sub}</span>
+		</>
+	);
+	return onClick ? (
+		<button type="button" className="stat kpi clickable" onClick={onClick}>
+			{body}
+		</button>
+	) : (
+		<div className="stat kpi">{body}</div>
+	);
+}
+
+/** 날짜별 메시지 막대그래프. 막대에 마우스를 올리면 날짜와 개수 */
+function DailyChart({ daily }: { daily: DailyCount[] }) {
+	const max = Math.max(...daily.map((d) => d.count), 0);
+	// 눈금: 0, 중간, 위 (보기 좋은 수로)
+	const step = max <= 4 ? 1 : Math.pow(10, Math.floor(Math.log10(max / 2)));
+	const top = Math.max(Math.ceil(max / step / 2) * 2 * step, 4);
+	const ticks = [top, top / 2, 0];
+	const last = daily.length - 1;
+	return (
+		<div className="chart">
+			<div className="chart-plot">
+				<div className="chart-grid" aria-hidden="true">
+					{ticks.map((t) => (
+						<span key={t} className="chart-gridline">
+							<span className="chart-tick">{t.toLocaleString("ko-KR")}</span>
+						</span>
+					))}
+				</div>
+				<div className="chart-bars">
+					{daily.map((d, i) => (
+						<div key={d.day} className="chart-col" tabIndex={0} aria-label={`${shortDate(d.day)} 메시지 ${d.count}개`}>
+							<span
+								className={d.count ? "chart-bar" : "chart-bar zero"}
+								style={{ height: `${(d.count / top) * 100}%` }}
+							/>
+							<span className="chart-tip" role="tooltip">
+								<b>{i === last ? "오늘" : shortDate(d.day)}</b>
+								{d.count.toLocaleString("ko-KR")}개
+							</span>
+						</div>
+					))}
+				</div>
+			</div>
+			<div className="chart-x" aria-hidden="true">
+				{daily.map((d, i) => (
+					<span key={d.day}>{i === last ? "오늘" : (last - i) % 2 === 0 ? shortDate(d.day) : ""}</span>
+				))}
+			</div>
+			{/* 화면 읽기 프로그램용 표 */}
+			<table className="sr-only">
+				<caption>최근 14일 날짜별 메시지 수</caption>
+				<tbody>
+					{daily.map((d) => (
+						<tr key={d.day}>
+							<th scope="row">{shortDate(d.day)}</th>
+							<td>{d.count}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+/** 방별 메시지 가로 막대 (누르면 방 관리) */
+function RoomBars({ rooms, onManage }: { rooms: AdminRoom[]; onManage: (room: Room) => void }) {
+	if (rooms.length === 0) return <p className="dash-empty">방이 없어요.</p>;
+	const max = Math.max(...rooms.map((r) => r.messages), 1);
+	return (
+		<ul className="hbars">
+			{rooms.map((r) => (
+				<li key={r.id}>
+					<button type="button" className="hbar" onClick={() => onManage(r)} title={`${r.title} 방 관리`}>
+						<span className="hbar-label">
+							<span className="hbar-name">{r.title}</span>
+							<span className="hbar-value">{r.messages.toLocaleString("ko-KR")}</span>
+						</span>
+						<span className="hbar-track">
+							<span className="hbar-fill" style={{ width: `${(r.messages / max) * 100}%` }} />
+						</span>
+					</button>
+				</li>
+			))}
+		</ul>
+	);
+}
+
+function PeopleList({
+	users,
+	when,
+	empty,
+}: {
+	users: AdminUser[];
+	when: (u: AdminUser) => string;
+	empty: string;
+}) {
+	if (users.length === 0) return <p className="dash-empty">{empty}</p>;
+	return (
+		<ul className="dash-list">
+			{users.map((u) => (
+				<li key={u.username}>
+					<span className={u.online ? "online-dot on" : "online-dot"} />
+					<b>{u.username}</b>
+					{u.admin && <span className="tag admin">관리자</span>}
+					<span className="dash-when">{when(u)}</span>
+				</li>
+			))}
+		</ul>
 	);
 }
 
@@ -73,14 +412,6 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 		return (users ?? []).filter((u) => !q || u.username.toLowerCase().includes(q));
 	}, [users, query]);
 
-	const stats = useMemo(() => {
-		const list = users ?? [];
-		return {
-			total: list.length,
-			online: list.filter((u) => u.online).length,
-			locked: list.filter((u) => u.lockedUntil).length,
-		};
-	}, [users]);
 
 	const run = async (u: AdminUser, action: "reset" | "delete" | "unlock") => {
 		setBusy(u.username);
@@ -130,20 +461,6 @@ function UsersTab({ me, reload }: { me: string; reload: number }) {
 	return (
 		<>
 			<div className="admin-body">
-				<div className="stats">
-					<div className="stat">
-						<span className="stat-label">전체 계정</span>
-						<span className="stat-value">{stats.total}</span>
-					</div>
-					<div className="stat">
-						<span className="stat-label">지금 접속</span>
-						<span className="stat-value green">{stats.online}</span>
-					</div>
-					<div className="stat">
-						<span className="stat-label">잠긴 계정</span>
-						<span className={stats.locked ? "stat-value red" : "stat-value"}>{stats.locked}</span>
-					</div>
-				</div>
 
 				<div className="admin-toolbar">
 					<h2 className="panel-title">계정</h2>
@@ -293,14 +610,6 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPag
 		);
 	}, [rooms, query]);
 
-	const stats = useMemo(() => {
-		const list = rooms ?? [];
-		return {
-			total: list.length,
-			online: new Set(list.flatMap((r) => r.online.map((n) => n.toLowerCase()))).size,
-			messages: list.reduce((n, r) => n + r.messages, 0),
-		};
-	}, [rooms]);
 
 	const remove = async (room: AdminRoom) => {
 		const ok = await confirm({
@@ -321,20 +630,6 @@ function RoomsTab({ onEnterRoom, onManageRoom, onRoomDeleted, reload }: AdminPag
 
 	return (
 		<div className="admin-body">
-			<div className="stats">
-				<div className="stat">
-					<span className="stat-label">전체 방</span>
-					<span className="stat-value">{stats.total}</span>
-				</div>
-				<div className="stat">
-					<span className="stat-label">지금 접속 (중복 제외)</span>
-					<span className="stat-value green">{stats.online}</span>
-				</div>
-				<div className="stat">
-					<span className="stat-label">전체 메시지</span>
-					<span className="stat-value">{stats.messages}</span>
-				</div>
-			</div>
 
 			<div className="admin-toolbar">
 				<h2 className="panel-title">방</h2>
