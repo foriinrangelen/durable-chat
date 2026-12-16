@@ -5,9 +5,27 @@ import { PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
 const PBKDF2_ITERATIONS = 100_000; // Workers 최대치
 
+// 로그인 시도 제한: 15분 안에 정해진 횟수만큼 틀리면 15분 동안 잠근다
+const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+const LOCK_MS = 15 * 60 * 1000;
+export const LIMITS = {
+	/** 아이디 하나당 비밀번호 실패 */
+	user: 5,
+	/** 접속 주소(IP) 하나당 로그인 실패 (여러 아이디를 돌려 가며 시도하는 경우).
+	 * 회사 건물은 여러 명이 같은 공인 IP를 쓰므로 넉넉하게 */
+	ip: 30,
+	/** 접속 주소 하나당 가입 코드 실패 */
+	signup: 10,
+} as const;
+
 export type AuthResult =
 	| { ok: true; token: string; username: string }
-	| { ok: false; error: string };
+	| { ok: false; error: string; /** 잠겼을 때 다시 시도할 수 있기까지 남은 초 */ retryAfter?: number };
+
+export function lockedMessage(retryAfterSec: number) {
+	const min = Math.max(1, Math.ceil(retryAfterSec / 60));
+	return `시도가 너무 많아 잠시 막혔습니다. ${min}분 후 다시 시도하세요.`;
+}
 
 const enc = new TextEncoder();
 
@@ -62,7 +80,62 @@ export class Auth extends DurableObject<Env> {
 				username TEXT NOT NULL,
 				expires_at INTEGER NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS attempts (
+				key TEXT PRIMARY KEY,
+				fails INTEGER NOT NULL,
+				first_at INTEGER NOT NULL,
+				locked_until INTEGER NOT NULL DEFAULT 0
+			);
 		`);
+	}
+
+	// ---------- 시도 제한 ----------
+
+	/** 잠긴 키가 있으면 남은 초, 없으면 0 */
+	throttleWait(keys: string[]): number {
+		const now = Date.now();
+		let wait = 0;
+		for (const key of keys) {
+			const row = this.sql
+				.exec<{ locked_until: number }>(`SELECT locked_until FROM attempts WHERE key = ?`, key)
+				.toArray()[0];
+			if (row && row.locked_until > now) wait = Math.max(wait, row.locked_until - now);
+		}
+		return Math.ceil(wait / 1000);
+	}
+
+	/** 실패를 하나 기록하고, 잠기기까지 남은 횟수를 돌려준다 (방금 잠겼으면 0) */
+	throttleFail(key: string, max: number): number {
+		const now = Date.now();
+		const row = this.sql
+			.exec<{ fails: number; first_at: number }>(
+				`SELECT fails, first_at FROM attempts WHERE key = ?`,
+				key,
+			)
+			.toArray()[0];
+		const fresh = !row || now - row.first_at > ATTEMPT_WINDOW_MS;
+		const fails = fresh ? 1 : row.fails + 1;
+		const firstAt = fresh ? now : row.first_at;
+		if (fails >= max) {
+			this.sql.exec(
+				`INSERT OR REPLACE INTO attempts (key, fails, first_at, locked_until) VALUES (?, 0, ?, ?)`,
+				key,
+				now,
+				now + LOCK_MS,
+			);
+			return 0;
+		}
+		this.sql.exec(
+			`INSERT OR REPLACE INTO attempts (key, fails, first_at, locked_until) VALUES (?, ?, ?, 0)`,
+			key,
+			fails,
+			firstAt,
+		);
+		return max - fails;
+	}
+
+	throttleClear(key: string) {
+		this.sql.exec(`DELETE FROM attempts WHERE key = ?`, key);
 	}
 
 	async signup(rawUsername: string, password: string): Promise<AuthResult> {
@@ -96,23 +169,37 @@ export class Auth extends DurableObject<Env> {
 		return this.createSession(username);
 	}
 
-	async login(rawUsername: string, password: string): Promise<AuthResult> {
-		const fail = {
-			ok: false,
-			error: "아이디 또는 비밀번호가 올바르지 않습니다.",
-		} as const;
+	async login(rawUsername: string, password: string, ip = "unknown"): Promise<AuthResult> {
+		const name = String(rawUsername ?? "").trim();
+		// 없는 아이디도 똑같이 센다 (아이디가 있는지 알아낼 수 없게)
+		const userKey = `user:${name.toLowerCase()}`;
+		const ipKey = `ip:${ip}`;
+
+		const wait = this.throttleWait([userKey, ipKey]);
+		if (wait) return { ok: false, error: lockedMessage(wait), retryAfter: wait };
+
 		const row = this.sql
 			.exec<{ username: string; salt: string; hash: string }>(
 				`SELECT username, salt, hash FROM users WHERE username = ? COLLATE NOCASE`,
-				String(rawUsername ?? "").trim(),
+				name,
 			)
 			.toArray()[0];
-		if (!row || typeof password !== "string") return fail;
-
-		const hash = await hashPassword(password, fromHex(row.salt));
-		const same = crypto.subtle.timingSafeEqual(hash, fromHex(row.hash));
-		if (!same) return fail;
-		return this.createSession(row.username);
+		let same = false;
+		if (row && typeof password === "string") {
+			const hash = await hashPassword(password, fromHex(row.salt));
+			same = crypto.subtle.timingSafeEqual(hash, fromHex(row.hash));
+		}
+		if (!same) {
+			const left = this.throttleFail(userKey, LIMITS.user);
+			const ipLeft = this.throttleFail(ipKey, LIMITS.ip);
+			if (left === 0 || ipLeft === 0) {
+				return { ok: false, error: lockedMessage(LOCK_MS / 1000), retryAfter: LOCK_MS / 1000 };
+			}
+			const hint = left <= 3 ? ` (${left}번 더 틀리면 15분 동안 잠깁니다)` : "";
+			return { ok: false, error: `아이디 또는 비밀번호가 올바르지 않습니다.${hint}` };
+		}
+		this.throttleClear(userKey);
+		return this.createSession(row!.username);
 	}
 
 	async getUser(token: string): Promise<string | null> {

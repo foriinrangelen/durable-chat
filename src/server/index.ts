@@ -1,7 +1,7 @@
 import { routePartykitRequest } from "partyserver";
 
 import { ROOM } from "../shared";
-import { type AuthResult, SESSION_MAX_AGE_SEC } from "./auth";
+import { type AuthResult, LIMITS, lockedMessage, SESSION_MAX_AGE_SEC } from "./auth";
 import { USER_HEADER } from "./chat";
 
 export { Auth } from "./auth";
@@ -34,6 +34,15 @@ async function sameText(a: string, b: string) {
 		crypto.subtle.digest("SHA-256", enc.encode(b)),
 	]);
 	return crypto.subtle.timingSafeEqual(ha, hb);
+}
+
+/** 접속한 사람의 주소. 로컬 개발 서버에서는 없을 수 있다 */
+function clientIp(request: Request) {
+	return request.headers.get("CF-Connecting-IP") ?? "unknown";
+}
+
+function tooMany(retryAfter: number) {
+	return json({ error: lockedMessage(retryAfter) }, 429, { "Retry-After": String(retryAfter) });
 }
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}) {
@@ -72,16 +81,24 @@ async function handleApi(request: Request, env: Env, pathname: string) {
 			if (!env.SIGNUP_CODE) {
 				return json({ error: "가입 코드가 설정되지 않아 가입할 수 없습니다. 관리자에게 문의하세요." }, 403);
 			}
+			const signupKey = `signup:${clientIp(request)}`;
+			const wait = await auth.throttleWait([signupKey]);
+			if (wait) return tooMany(wait);
 			if (!(await sameText(String(body.code ?? "").trim(), env.SIGNUP_CODE))) {
+				const left = await auth.throttleFail(signupKey, LIMITS.signup);
+				if (left === 0) return tooMany(15 * 60);
 				return json({ error: "가입 코드가 올바르지 않습니다." }, 403);
 			}
 		}
 		const result: AuthResult =
 			pathname === "/api/signup"
 				? await auth.signup(username, password)
-				: await auth.login(username, password);
+				: await auth.login(username, password, clientIp(request));
 
-		if (!result.ok) return json({ error: result.error }, 400);
+		if (!result.ok) {
+			if (result.retryAfter) return tooMany(result.retryAfter);
+			return json({ error: result.error }, 400);
+		}
 		return json({ username: result.username }, 200, {
 			"Set-Cookie": sessionCookie(request, result.token, SESSION_MAX_AGE_SEC),
 		});
