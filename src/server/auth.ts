@@ -2,7 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 
 import { type AdminUser, PASSWORD_MIN, USERNAME_PATTERN } from "../shared";
 
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 7 * DAY_MS; // 7일
 const PBKDF2_ITERATIONS = 100_000; // Workers 최대치
 
 // 로그인 시도 제한: 15분 안에 정해진 횟수만큼 틀리면 15분 동안 잠근다
@@ -344,7 +345,33 @@ export class Auth extends DurableObject<Env> {
 		);
 	}
 
+	// ---------- 정리 ----------
+
+	/** 만료된 세션과 오래된 시도 기록을 지운다 (하루에 한 번 알람으로) */
+	cleanup() {
+		const now = Date.now();
+		const sessions = this.sql.exec(`DELETE FROM sessions WHERE expires_at < ?`, now).rowsWritten;
+		const attempts = this.sql.exec(
+			`DELETE FROM attempts WHERE locked_until < ? AND first_at < ?`,
+			now,
+			now - ATTEMPT_WINDOW_MS,
+		).rowsWritten;
+		return { sessions, attempts };
+	}
+
+	async alarm() {
+		this.cleanup();
+		await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
+	}
+
+	private async ensureCleanupAlarm() {
+		if ((await this.ctx.storage.getAlarm()) === null) {
+			await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
+		}
+	}
+
 	private async createSession(username: string): Promise<AuthResult> {
+		await this.ensureCleanupAlarm();
 		this.sql.exec(`DELETE FROM sessions WHERE expires_at < ?`, Date.now());
 		this.sql.exec(`UPDATE users SET last_login_at = ? WHERE username = ?`, Date.now(), username);
 		const token = toHex(crypto.getRandomValues(new Uint8Array(32)));

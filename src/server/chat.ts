@@ -108,7 +108,7 @@ export class Chat extends Server<Env> {
 
 	// ---------- 연결 ----------
 
-	onConnect(connection: Connection<ConnState>, ctx: ConnectionContext) {
+	async onConnect(connection: Connection<ConnState>, ctx: ConnectionContext) {
 		const name = ctx.request.headers.get(USER_HEADER);
 		if (!name) {
 			connection.close(1008, "unauthorized");
@@ -132,6 +132,41 @@ export class Chat extends Server<Env> {
 			this.announce(`${name}님이 입장했습니다.`);
 		}
 		this.syncPresence();
+		await this.scheduleExpiry();
+	}
+
+	// ---------- 로그인 만료 ----------
+
+	/** 가장 먼저 만료되는 연결 시각에 알람을 맞춘다 */
+	async scheduleExpiry() {
+		const now = Date.now();
+		const next = Math.min(
+			...this.openConnections()
+				.map((c) => c.state?.exp ?? Infinity)
+				.filter((exp) => exp > now),
+		);
+		if (!Number.isFinite(next)) return;
+		const current = await this.ctx.storage.getAlarm();
+		if (current === null || current > next || current < now) await this.ctx.storage.setAlarm(next);
+	}
+
+	/** 로그인 시간이 지난 연결을 끊는다 (화면은 로그인 화면으로 돌아간다) */
+	expireConnections() {
+		const now = Date.now();
+		let count = 0;
+		for (const c of this.openConnections()) {
+			if (c.state && c.state.exp <= now) {
+				c.close(CLOSE.expired, "session expired");
+				count++;
+			}
+		}
+		if (count) this.syncPresence();
+		return count;
+	}
+
+	async onAlarm() {
+		this.expireConnections();
+		await this.scheduleExpiry();
 	}
 
 	onClose(connection: Connection<ConnState>) {
@@ -193,6 +228,11 @@ export class Chat extends Server<Env> {
 	onMessage(connection: Connection<ConnState>, raw: WSMessage) {
 		const user = connection.state?.name;
 		if (!user) return;
+		if (connection.state!.exp <= Date.now()) {
+			connection.close(CLOSE.expired, "session expired");
+			this.syncPresence();
+			return;
+		}
 
 		let msg: ClientMessage;
 		try {
