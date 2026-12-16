@@ -7,6 +7,11 @@ export type ChatMessage = {
 	/** 고정한 시각. 고정되지 않았으면 null */
 	pinnedAt?: number | null;
 	pinnedBy?: string | null;
+	/** 첨부 사진 (R2 키, 예: img/uuid.webp). 주소는 "/" + image */
+	image?: string | null;
+	/** 사진 크기. 불러오기 전에 자리를 잡아 두려고 */
+	imageW?: number | null;
+	imageH?: number | null;
 };
 
 export type MemoStatus = "open" | "resolved";
@@ -25,7 +30,13 @@ export type Memo = {
 
 /** 클라이언트 → 채팅방 */
 export type ClientMessage =
-	| { type: "add"; id: string; content: string }
+	| {
+			type: "add";
+			id: string;
+			content: string;
+			image?: string;
+			imageSize?: [number, number];
+	  }
 	| { type: "delete"; id: string }
 	| { type: "pin"; id: string; pinned: boolean }
 	/** before보다 오래된 메시지. untilId가 있으면 그 메시지까지 한 번에 */
@@ -75,6 +86,17 @@ export const PASSWORD_MIN = 4;
 export const MAX_MESSAGE_LENGTH = 500;
 export const MAX_PROBLEM_LENGTH = 1000;
 export const MAX_SOLUTION_LENGTH = 2000;
+/** 사진 한 장 최대 크기 (브라우저에서 줄인 뒤 기준) */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** 업로드한 사진의 R2 키 모양 */
+export const IMAGE_KEY_RE = /^img\/[0-9a-f-]{36}\.(jpg|png|webp|gif)$/;
+export const IMAGE_TYPES: Record<string, string> = {
+	"image/jpeg": "jpg",
+	"image/png": "png",
+	"image/webp": "webp",
+	"image/gif": "gif",
+};
+
 /** 위로 스크롤할 때 한 번에 불러오는 이전 메시지 수 */
 export const HISTORY_PAGE = 50;
 

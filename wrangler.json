@@ -40,6 +40,12 @@
 			}
 		]
 	},
+	"r2_buckets": [
+		{
+			"binding": "IMAGES",
+			"bucket_name": "durable-chat-images"
+		}
+	],
 	"observability": {
 		"enabled": true
 	},

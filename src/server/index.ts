@@ -1,6 +1,13 @@
 import { getServerByName, routePartykitRequest } from "partyserver";
 
-import { type AdminUser, CLOSE, ROOM } from "../shared";
+import {
+	type AdminUser,
+	CLOSE,
+	IMAGE_KEY_RE,
+	IMAGE_TYPES,
+	MAX_IMAGE_BYTES,
+	ROOM,
+} from "../shared";
 import { isAdmin } from "./admin";
 import { type AuthResult, LIMITS, lockedMessage, type Session, SESSION_MAX_AGE_SEC } from "./auth";
 import { EXPIRES_HEADER, SESSION_HEADER, USER_HEADER } from "./chat";
@@ -164,13 +171,65 @@ async function handleAdmin(request: Request, env: Env, session: Session, action:
 	return error("Not found", 404);
 }
 
+// ---------- 사진 ----------
+
+/** 파일 앞부분으로 실제 이미지 형식을 확인 (Content-Type만 믿지 않는다) */
+function sniffImage(bytes: Uint8Array): string | null {
+	const at = (i: number, ...sig: number[]) => sig.every((b, j) => bytes[i + j] === b);
+	if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+	if (at(0, 0x89, 0x50, 0x4e, 0x47)) return "image/png";
+	if (at(0, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
+	if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+	return null;
+}
+
+async function uploadImage(request: Request, env: Env, session: Session) {
+	const declared = Number(request.headers.get("Content-Length") ?? 0);
+	if (declared > MAX_IMAGE_BYTES) return error("사진이 너무 큽니다. 5MB 이하로 올려 주세요.", 413);
+	const bytes = new Uint8Array(await request.arrayBuffer());
+	if (bytes.byteLength > MAX_IMAGE_BYTES) return error("사진이 너무 큽니다. 5MB 이하로 올려 주세요.", 413);
+	if (bytes.byteLength === 0) return error("빈 파일입니다.");
+	const type = sniffImage(bytes);
+	if (!type) return error("JPG, PNG, WebP, GIF 사진만 올릴 수 있습니다.", 415);
+
+	const key = `img/${crypto.randomUUID()}.${IMAGE_TYPES[type]}`;
+	await env.IMAGES.put(key, bytes, {
+		httpMetadata: { contentType: type },
+		customMetadata: { uploader: session.username },
+	});
+	return json({ image: key });
+}
+
+async function serveImage(request: Request, env: Env, key: string) {
+	// 사진도 로그인한 스태프만 볼 수 있다
+	const session = await readSession(request, env);
+	if (!session) return new Response("Unauthorized", { status: 401 });
+	if (!IMAGE_KEY_RE.test(key)) return new Response("Not found", { status: 404 });
+
+	const object = await env.IMAGES.get(key);
+	if (!object) return new Response("Not found", { status: 404 });
+	return new Response(object.body, {
+		headers: {
+			"Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
+			"Content-Length": String(object.size),
+			// 같은 주소의 사진은 바뀌지 않으므로 브라우저에 오래 저장 (공용 캐시에는 저장 안 함)
+			"Cache-Control": "private, max-age=31536000, immutable",
+			"X-Content-Type-Options": "nosniff",
+			"Content-Security-Policy": "default-src 'none'",
+		},
+	});
+}
+
 // ---------- API ----------
 
 async function handleApi(request: Request, env: Env, pathname: string) {
-	// 다른 사이트의 폼 전송을 막는다 (쿠키는 SameSite=Strict라 한 번 더 막는 셈)
+	// 다른 사이트의 폼 전송을 막는다 (쿠키는 SameSite=Strict라 한 번 더 막는 셈).
+	// 사진 업로드는 image/* 형식만 받는데, 이 형식은 다른 사이트의 폼으로는 보낼 수 없다.
+	const contentType = request.headers.get("Content-Type") ?? "";
+	const isUpload = pathname === "/api/upload";
 	if (
 		request.method === "POST" &&
-		!request.headers.get("Content-Type")?.includes("application/json")
+		!(isUpload ? contentType.startsWith("image/") : contentType.includes("application/json"))
 	) {
 		return error("잘못된 요청입니다.", 415);
 	}
@@ -199,6 +258,8 @@ async function handleApi(request: Request, env: Env, pathname: string) {
 	if (pathname === "/api/me" && request.method === "GET") {
 		return json({ username: session.username, admin: isAdmin(env, session.username) });
 	}
+
+	if (isUpload && request.method === "POST") return uploadImage(request, env, session);
 
 	if (pathname === "/api/users" && request.method === "GET") {
 		return json({ users: await authStub(env).listUsernames() });
@@ -238,6 +299,7 @@ export default {
 		const { pathname } = new URL(request.url);
 
 		if (pathname.startsWith("/api/")) return handleApi(request, env, pathname);
+		if (pathname.startsWith("/img/")) return serveImage(request, env, pathname.slice(1));
 
 		if (pathname.startsWith("/parties/")) {
 			// 방은 하나만 허용

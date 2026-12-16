@@ -12,8 +12,9 @@ import {
 } from "../shared";
 import { NotifyModal, PasswordModal } from "./account";
 import { api } from "./api";
-import { Composer } from "./composer";
+import { Composer, type ComposerHandle, type OutgoingMessage } from "./composer";
 import { formatTime } from "./format";
+import { previewText } from "./image";
 import { MemoBoard, type MemoFilter, MemoModal } from "./memo";
 import { mentionsMe, renderWithMentions } from "./mention";
 import {
@@ -61,6 +62,9 @@ export function ChatRoom({
 	const [sheet, setSheet] = useState<"pinned" | "memo" | null>(null);
 	const [memoModal, setMemoModal] = useState<{ memo: Memo | null } | null>(null);
 	const [actionFor, setActionFor] = useState<ChatMessage | null>(null);
+	const [photo, setPhoto] = useState<ChatMessage | null>(null); // 크게 보는 사진
+	const [dragging, setDragging] = useState(false);
+	const composerRef = useRef<ComposerHandle>(null);
 	const [memoFilter, setMemoFilterState] = useState<MemoFilter>(
 		() => (localStorage.getItem(FILTER_KEY) as MemoFilter) || "all",
 	);
@@ -129,7 +133,7 @@ export function ChatRoom({
 			if (sound) playChime(mentioned);
 			showNotification(
 				mentioned ? `${m.user}님이 부름` : `${m.user}님의 메시지`,
-				m.content.slice(0, 120),
+				previewText(m).slice(0, 120),
 				"chat-message",
 			);
 		}
@@ -324,7 +328,7 @@ export function ChatRoom({
 				<>
 					<blockquote className="quote">
 						{m.user !== user && <b>{m.user}</b>}
-						<span>{m.content}</span>
+						<span>{previewText(m)}</span>
 					</blockquote>
 					{m.user !== user && "다른 사람의 메시지를 관리자 권한으로 삭제합니다. "}
 					모든 사람에게서 사라지고 되돌릴 수 없습니다.
@@ -340,9 +344,34 @@ export function ChatRoom({
 		onLogout();
 	};
 
-	const sendMessage = (content: string) => {
+	const sendMessage = (m: OutgoingMessage) => {
 		stickToBottom.current = true;
-		send({ type: "add", id: nanoid(12), content });
+		send({ type: "add", id: nanoid(12), ...m });
+	};
+
+	/** 사진이 다 불러와지면 맨 아래에 붙어 있던 경우 다시 맨 아래로 */
+	const onImageLoad = () => {
+		const el = listRef.current;
+		if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+	};
+
+	// 채팅창에 사진을 끌어다 놓기
+	const dropProps = {
+		onDragOver: (e: React.DragEvent) => {
+			if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+			e.preventDefault();
+			setDragging(true);
+		},
+		onDragLeave: (e: React.DragEvent) => {
+			if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+		},
+		onDrop: (e: React.DragEvent) => {
+			const file = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith("image/"));
+			setDragging(false);
+			if (!file) return;
+			e.preventDefault();
+			composerRef.current?.addFile(file);
+		},
 	};
 
 	// 멘션으로 강조할 아이디 (가입한 사람 + 메시지를 보낸 적 있는 사람)
@@ -482,7 +511,13 @@ export function ChatRoom({
 					</div>
 				)}
 
-				<section className="chat-card card" aria-label="채팅">
+				<section className={dragging ? "chat-card card dragging" : "chat-card card"} aria-label="채팅" {...dropProps}>
+					{dragging && (
+						<div className="drop-hint" aria-hidden="true">
+							<Icon.image size={22} />
+							여기에 놓으면 사진을 첨부해요
+						</div>
+					)}
 					{!connected && everConnected.current && (
 						<div className="conn-banner" role="status">
 							{online ? <span className="spinner small" /> : <Icon.wifiOff size={16} />}
@@ -523,10 +558,13 @@ export function ChatRoom({
 								onPin={() => togglePin(m)}
 								onDelete={() => askDelete(m)}
 								onOpenActions={() => setActionFor(m)}
+								onOpenPhoto={() => setPhoto(m)}
+								onImageLoad={onImageLoad}
 							/>
 						))}
 					</div>
 					<Composer
+						ref={composerRef}
 						user={user}
 						users={allUsers}
 						online={users}
@@ -564,8 +602,21 @@ export function ChatRoom({
 
 			{actionFor && (
 				<Modal title="메시지" size="sm" onClose={() => setActionFor(null)}>
-					<blockquote className="quote">{actionFor.content}</blockquote>
+					<blockquote className="quote">{previewText(actionFor)}</blockquote>
 					<div className="action-list">
+						{actionFor.image && (
+							<button
+								type="button"
+								className="btn secondary block"
+								onClick={() => {
+									setPhoto(actionFor);
+									setActionFor(null);
+								}}
+							>
+								<Icon.image size={16} />
+								사진 크게 보기
+							</button>
+						)}
 						<button
 							type="button"
 							className="btn secondary block"
@@ -591,6 +642,18 @@ export function ChatRoom({
 								삭제
 							</button>
 						)}
+					</div>
+				</Modal>
+			)}
+
+			{photo?.image && (
+				<Modal title={`${photo.user}님의 사진`} size="lg" onClose={() => setPhoto(null)}>
+					<div className="photo-view">
+						<img src={`/${photo.image}`} alt={photo.content || `${photo.user}님이 보낸 사진`} />
+						{photo.content && <p className="photo-caption">{photo.content}</p>}
+						<a className="link-btn" href={`/${photo.image}`} target="_blank" rel="noopener">
+							새 탭에서 원본 열기
+						</a>
 					</div>
 				</Modal>
 			)}
@@ -624,6 +687,8 @@ function MessageItem({
 	onPin,
 	onDelete,
 	onOpenActions,
+	onOpenPhoto,
+	onImageLoad,
 }: {
 	m: ChatMessage;
 	prev?: ChatMessage;
@@ -634,6 +699,8 @@ function MessageItem({
 	onPin: () => void;
 	onDelete: () => void;
 	onOpenActions: () => void;
+	onOpenPhoto: () => void;
+	onImageLoad: () => void;
 }) {
 	if (m.role === "system") {
 		return (
@@ -662,8 +729,29 @@ function MessageItem({
 				</span>
 			)}
 			<div className="line">
-				<div className="bubble" onClick={() => isTouch() && onOpenActions()}>
-					{renderWithMentions(m.content, me, known)}
+				<div className="stack">
+					{m.image && (
+						<button
+							type="button"
+							className="msg-photo"
+							aria-label="사진 크게 보기"
+							onClick={() => (isTouch() ? onOpenActions() : onOpenPhoto())}
+						>
+							<img
+								src={`/${m.image}`}
+								alt={m.content || `${m.user}님이 보낸 사진`}
+								width={m.imageW ?? undefined}
+								height={m.imageH ?? undefined}
+								loading="lazy"
+								onLoad={onImageLoad}
+							/>
+						</button>
+					)}
+					{m.content && (
+						<div className="bubble" onClick={() => isTouch() && onOpenActions()}>
+							{renderWithMentions(m.content, me, known)}
+						</div>
+					)}
 				</div>
 				<time className="time" title={new Date(m.createdAt).toLocaleString("ko-KR")}>
 					{formatTime(m.createdAt)}
@@ -743,7 +831,7 @@ function PinnedList({
 						onClick={() => onJump(m.id)}
 					>
 						<span className="item-name">{m.user}</span>
-						<span className="item-text clamp-3">{m.content}</span>
+						<span className="item-text clamp-3">{previewText(m)}</span>
 						<span className="item-meta">
 							{formatTime(m.createdAt)} · {m.pinnedBy}님이 고정
 						</span>

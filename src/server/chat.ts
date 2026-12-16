@@ -10,6 +10,7 @@ import {
 	CLOSE,
 	type ClientMessage,
 	HISTORY_PAGE,
+	IMAGE_KEY_RE,
 	MAX_MESSAGE_LENGTH,
 	MAX_PROBLEM_LENGTH,
 	MAX_SOLUTION_LENGTH,
@@ -45,10 +46,14 @@ type MessageRow = {
 	createdAt: number;
 	pinnedAt: number | null;
 	pinnedBy: string | null;
+	image: string | null;
+	imageW: number | null;
+	imageH: number | null;
 };
 
 const MESSAGE_COLUMNS = `id, user, role, content, created_at AS createdAt,
-	pinned_at AS pinnedAt, pinned_by AS pinnedBy`;
+	pinned_at AS pinnedAt, pinned_by AS pinnedBy,
+	image, image_w AS imageW, image_h AS imageH`;
 
 const MEMO_COLUMNS = `id, problem, solution, status, author,
 	created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy`;
@@ -83,6 +88,12 @@ export class Chat extends Server<Env> {
 		}
 		if (!columns.includes("pinned_by")) {
 			sql.exec(`ALTER TABLE messages ADD COLUMN pinned_by TEXT`);
+		}
+		// 사진 첨부
+		if (!columns.includes("image")) {
+			sql.exec(`ALTER TABLE messages ADD COLUMN image TEXT`);
+			sql.exec(`ALTER TABLE messages ADD COLUMN image_w INTEGER`);
+			sql.exec(`ALTER TABLE messages ADD COLUMN image_h INTEGER`);
 		}
 
 		sql.exec(
@@ -245,7 +256,7 @@ export class Chat extends Server<Env> {
 
 		switch (msg.type) {
 			case "add":
-				return this.addMessage(user, msg.id, msg.content);
+				return this.addMessage(connection, user, msg);
 			case "delete":
 				return this.deleteMessage(connection, user, msg.id);
 			case "pin":
@@ -261,31 +272,60 @@ export class Chat extends Server<Env> {
 
 	// ---------- 메시지 ----------
 
-	addMessage(user: string, id: unknown, rawContent: unknown) {
-		if (typeof rawContent !== "string") return;
-		const content = rawContent.trim().slice(0, MAX_MESSAGE_LENGTH);
-		if (!content) return;
+	async addMessage(
+		connection: Connection,
+		user: string,
+		msg: Extract<ClientMessage, { type: "add" }>,
+	) {
+		const content = typeof msg.content === "string" ? msg.content.trim().slice(0, MAX_MESSAGE_LENGTH) : "";
+
+		// 사진: 이 사람이 방금 올린 사진인지 확인
+		let image: string | null = null;
+		let imageW: number | null = null;
+		let imageH: number | null = null;
+		if (msg.image) {
+			const key = String(msg.image);
+			const head = IMAGE_KEY_RE.test(key) ? await this.env.IMAGES.head(key) : null;
+			if (!head || head.customMetadata?.uploader !== user) {
+				return this.send(connection, { type: "error", error: "사진을 찾을 수 없습니다. 다시 올려 주세요." });
+			}
+			image = key;
+			const [w, h] = Array.isArray(msg.imageSize) ? msg.imageSize.map(Number) : [];
+			if (w > 0 && h > 0 && w <= 10000 && h <= 10000) {
+				imageW = Math.round(w);
+				imageH = Math.round(h);
+			}
+		}
+		if (!content && !image) return;
 
 		const message: ChatMessage = {
-			id: String(id).slice(0, 32),
+			id: String(msg.id).slice(0, 32),
 			content,
 			user,
 			role: "user",
 			createdAt: Date.now(),
 			pinnedAt: null,
 			pinnedBy: null,
+			image,
+			imageW,
+			imageH,
 		};
 
+		// 같은 id로 두 번 오면(재전송) 무시
+		if (this.findMessage(message.id)) return;
 		this.messages.push(message);
 		if (this.messages.length > HISTORY_LIMIT) this.messages.shift();
 		this.ctx.storage.sql.exec(
-			`INSERT OR IGNORE INTO messages (id, user, role, content, created_at)
-			 VALUES (?, ?, ?, ?, ?)`,
+			`INSERT OR IGNORE INTO messages (id, user, role, content, created_at, image, image_w, image_h)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			message.id,
 			message.user,
 			message.role,
 			message.content,
 			message.createdAt,
+			image,
+			imageW,
+			imageH,
 		);
 		this.broadcastJson({ type: "add", message });
 	}
@@ -369,6 +409,7 @@ export class Chat extends Server<Env> {
 		}
 		this.ctx.storage.sql.exec(`DELETE FROM messages WHERE id = ?`, row.id);
 		this.messages = this.messages.filter((m) => m.id !== row.id);
+		if (row.image) this.ctx.waitUntil(this.env.IMAGES.delete(row.image));
 		this.broadcastJson({ type: "delete", id: row.id });
 		if (row.pinnedAt) this.broadcastJson({ type: "pinned", pinned: this.pinnedList() });
 	}
