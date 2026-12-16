@@ -5,7 +5,7 @@ import { AdminPage } from "./admin";
 import { api, type Me } from "./api";
 import { LoginPage } from "./auth";
 import { ChatRoom } from "./room";
-import { ConfirmProvider, ToastProvider } from "./ui";
+import { ConfirmProvider, Icon, ToastProvider } from "./ui";
 
 function Brand() {
 	return (
@@ -37,24 +37,40 @@ function usePath() {
 }
 
 function App() {
-	// undefined: 확인 중, null: 로그아웃 상태
-	const [me, setMe] = useState<Me | null | undefined>(undefined);
+	// undefined: 확인 중, null: 로그아웃 상태, "offline": 서버에 연결할 수 없음
+	const [me, setMe] = useState<Me | null | undefined | "offline">(undefined);
 	// 서버가 연결을 끊어 로그아웃됐을 때 로그인 화면에 보여 줄 이유
 	const [notice, setNotice] = useState("");
 	const [path, navigate] = usePath();
 
-	useEffect(() => {
-		api<Me>("/api/me").then((r) =>
-			setMe(r.ok && r.username ? { username: r.username, admin: !!r.admin } : null),
-		);
+	const checkMe = useCallback(() => {
+		api<Me>("/api/me").then((r) => {
+			// 서버에 닿지 않을 때는 로그인 화면 대신 "연결할 수 없음"을 보여 준다 (로그인은 살아 있을 수 있다)
+			if (r.offline) setMe((prev) => (prev === undefined || prev === "offline" ? "offline" : prev));
+			else setMe(r.ok && r.username ? { username: r.username, admin: !!r.admin } : null);
+		});
 	}, []);
+
+	useEffect(checkMe, [checkMe]);
+
+	// 연결할 수 없는 동안 5초마다, 그리고 네트워크가 돌아오면 바로 다시 확인
+	useEffect(() => {
+		if (me !== "offline") return;
+		const timer = setInterval(checkMe, 5000);
+		window.addEventListener("online", checkMe);
+		return () => {
+			clearInterval(timer);
+			window.removeEventListener("online", checkMe);
+		};
+	}, [me, checkMe]);
 
 	const onAdminPage = path === "/admin";
 
 	// 관리자가 아니면 관리자 주소로 들어와도 채팅으로
 	useEffect(() => {
-		if (me && !me.admin && onAdminPage) navigate("/", true);
+		if (me && me !== "offline" && !me.admin && onAdminPage) navigate("/", true);
 	}, [me, onAdminPage, navigate]);
+	const signedIn = me && me !== "offline" ? me : null;
 
 	const login = (m: Me) => {
 		setNotice("");
@@ -68,7 +84,7 @@ function App() {
 	return (
 		<div className="shell">
 			<Brand />
-			<main className={me ? "stage" : "stage stage-auth"}>
+			<main className={signedIn ? "stage" : "stage stage-auth"}>
 				{/* 위쪽 보라색 오로라 배경 */}
 				<div className="aurora" aria-hidden="true">
 					<span />
@@ -79,6 +95,20 @@ function App() {
 					{me === undefined ? (
 						<div className="center">
 							<span className="spinner" aria-label="불러오는 중" />
+						</div>
+					) : me === "offline" ? (
+						<div className="auth-card card offline-card" role="status">
+							<span className="offline-icon">
+								<Icon.wifiOff size={24} />
+							</span>
+							<h1 className="auth-title">서버에 연결할 수 없어요</h1>
+							<p className="field-help">
+								인터넷 연결을 확인해 주세요. 연결되면 자동으로 다시 들어갑니다.
+							</p>
+							<button type="button" className="btn primary block" onClick={checkMe}>
+								<Icon.refresh size={16} />
+								다시 시도
+							</button>
 						</div>
 					) : me === null ? (
 						<LoginPage onLogin={login} notice={notice} />
@@ -104,6 +134,13 @@ function App() {
 			</main>
 		</div>
 	);
+}
+
+// 홈 화면 추가(PWA)와 알림용. http 주소(내부망 IP)에서는 브라우저가 막으므로 조용히 건너뛴다.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+	window.addEventListener("load", () => {
+		navigator.serviceWorker.register("/sw.js").catch(() => {});
+	});
 }
 
 // eslint-disable-next-line @typescript-eslint/no-non-null-assertion

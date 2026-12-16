@@ -1594,6 +1594,29 @@ b {
 	color: var(--gray-500);
 }
 
+/* 서버에 연결할 수 없음 */
+.offline-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	text-align: center;
+}
+
+.offline-card .field-help {
+	margin: 0 0 8px;
+}
+
+.offline-icon {
+	display: grid;
+	place-items: center;
+	width: 56px;
+	height: 56px;
+	border-radius: 18px;
+	background: var(--primary-50);
+	color: var(--primary);
+}
+
 /* 수정됨 표시 */
 .msg .time {
 	display: inline-flex;
